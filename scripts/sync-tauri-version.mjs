@@ -19,7 +19,7 @@ function updateVersion(path, pattern) {
   return source.replace(pattern, (_, prefix) => `${prefix}${version}`)
 }
 
-const updatedConfig = updateVersion(tauriConfig, /^(  "version": ")\d+\.\d+\.\d+(?=",$)/m)
+const updatedConfig = updateVersion(tauriConfig, /^( {2}"version": ")\d+\.\d+\.\d+(?=",$)/m)
 const updatedManifest = updateVersion(
   cargoManifest,
   /^(\[package\]\r?\nname = "pc-timer"\r?\nversion = ")\d+\.\d+\.\d+(?="$)/m,

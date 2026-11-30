@@ -92,9 +92,9 @@ jobs:
           if (Test-Path -LiteralPath 'CHANGELOG.md') {
             $changelog = Get-Content -Raw -LiteralPath 'CHANGELOG.md'
             $heading = [regex]::Escape("## $env:VERSION")
-            $notes = [regex]::Match($changelog, "(?ms)^${heading}\r?\n(.*?)(?=^## |\z)")
-            if ($notes.Success) {
-              [IO.File]::WriteAllText((Join-Path $assets 'release-notes.md'), $notes.Groups[1].Value.Trim() + "`n")
+            $notes = [regex]::Match($changelog, "(?ms)^${heading}[ \t]*\r?\n(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+            if ($notes) {
+              [IO.File]::WriteAllText((Join-Path $assets 'release-notes.md'), $notes + "`n")
             }
           }
 
