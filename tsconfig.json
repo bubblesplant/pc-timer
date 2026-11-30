@@ -22,8 +22,5 @@
     "skipLibCheck": true,
     "noUncheckedSideEffectImports": true
   },
-  "vueCompilerOptions": {
-    "vapor": true
-  },
   "include": ["src/**/*.ts", "src/**/*.vue", "vite.config.ts"]
 }

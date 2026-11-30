@@ -3,7 +3,7 @@ import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
   clearScreen: false,
-  plugins: [Vue({ features: { vapor: true } })],
+  plugins: [Vue()],
   server: {
     host: 'localhost',
     port: 1420,
