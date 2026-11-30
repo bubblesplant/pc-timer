@@ -2,7 +2,7 @@
 import type { CompactMode } from './useTaskbarClock'
 import { useTemplateRef } from 'vue'
 
-defineProps<{
+const props = defineProps<{
   mode: CompactMode
   theme: 'light' | 'dark'
   accent?: string
@@ -18,6 +18,12 @@ const emit = defineEmits<{
 }>()
 
 const expandButton = useTemplateRef<HTMLButtonElement>('expand-button')
+
+function requestExpand(event: MouseEvent) {
+  if (!props.busy && (event.type === 'dblclick' || event.detail === 0)) {
+    emit('expand')
+  }
+}
 
 function isButtonFocused() {
   return expandButton.value !== null && document.activeElement === expandButton.value
@@ -37,17 +43,18 @@ defineExpose({ isButtonFocused, focusButton })
     :data-theme="theme"
     :style="{ '--tray-accent': accent }"
   >
+    <span class="mini-art" aria-hidden="true" />
     <button
       ref="expand-button"
       class="miniclock-button"
       type="button"
       aria-label="展开时区设置"
       aria-describedby="mini-time mini-date-context mini-status"
-      :title="notice || `真实时间：${time}，${dateContext}。点击展开设置。`"
+      :title="notice || `真实时间：${time}，${dateContext}。双击时间展开设置。`"
       :disabled="busy"
-      @click="emit('expand')"
+      @click="requestExpand"
+      @dblclick="requestExpand"
     >
-      <span class="mini-art" aria-hidden="true" />
       <time id="mini-time" class="mini-time" :datetime="dateTime">
         {{ time }}
       </time>
@@ -66,6 +73,12 @@ defineExpose({ isButtonFocused, focusButton })
   --tray-focus: #a7cfff;
   --tray-art-ink: #fff1d2;
   --tray-art-edge: #452b31;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
   container: taskbar-clock / size;
   height: 100dvh;
   color-scheme: dark;
@@ -91,14 +104,9 @@ defineExpose({ isButtonFocused, focusButton })
 
 .miniclock-button {
   position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  width: 100%;
-  height: 100%;
-  padding: 0 3px;
+  display: inline-flex;
+  flex: none;
+  padding: 0;
   border: 0;
   color: var(--tray-ink);
   background: var(--tray-bg);
@@ -128,7 +136,7 @@ defineExpose({ isButtonFocused, focusButton })
 
 .miniclock-button:focus-visible {
   outline: 2px solid var(--tray-focus);
-  outline-offset: -2px;
+  outline-offset: 0;
 }
 
 .mini-art {
@@ -145,10 +153,6 @@ defineExpose({ isButtonFocused, focusButton })
   align-items: baseline;
   font-family: var(--numbers);
   font-weight: 700;
-}
-
-.miniclock[data-mode='cover'] .miniclock-button {
-  padding-inline: 2px;
 }
 
 .miniclock[data-mode='cover'] .mini-time {
@@ -206,8 +210,7 @@ defineExpose({ isButtonFocused, focusButton })
       border-inline-width: 16px;
     }
 
-    .miniclock[data-mode='transparent'] .mini-time {
-      position: relative;
+    .miniclock[data-mode='transparent'] .miniclock-button {
       color: var(--tray-art-ink);
       transform: translateY(3px);
     }
@@ -220,7 +223,7 @@ defineExpose({ isButtonFocused, focusButton })
       border-inline-width: 30px;
     }
 
-    .miniclock[data-mode='transparent'] .mini-time {
+    .miniclock[data-mode='transparent'] .miniclock-button {
       transform: translateY(5px);
     }
   }

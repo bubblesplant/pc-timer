@@ -89,6 +89,15 @@ jobs:
           }
           [IO.File]::WriteAllText((Join-Path $assets 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n")
 
+          if (Test-Path -LiteralPath 'CHANGELOG.md') {
+            $changelog = Get-Content -Raw -LiteralPath 'CHANGELOG.md'
+            $heading = [regex]::Escape("## $env:VERSION")
+            $notes = [regex]::Match($changelog, "(?ms)^${heading}\r?\n(.*?)(?=^## |\z)")
+            if ($notes.Success) {
+              [IO.File]::WriteAllText((Join-Path $assets 'release-notes.md'), $notes.Groups[1].Value.Trim() + "`n")
+            }
+          }
+
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: pc-timer-windows-x64-${{ steps.version.outputs.version }}
@@ -138,6 +147,10 @@ jobs:
           if [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\+build\.([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
             latest=false
           fi
+          notes=(--generate-notes)
+          if [[ -s release-notes.md ]]; then
+            notes+=(--notes-file release-notes.md)
+          fi
           gh release create "$tag" "$prefix-setup.exe" "$prefix-portable.exe" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
-            --title "时区浮标 v$VERSION（构建 $GITHUB_RUN_NUMBER）" --generate-notes
+            --title "时区浮标 v$VERSION（构建 $GITHUB_RUN_NUMBER）" "${notes[@]}"
