@@ -1,0 +1,143 @@
+name: Windows build and release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.0
+      TAURI_TARGET: x86_64-pc-windows-msvc
+      VP_PNPM_VERSION: 12.23.0
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --target $env:TAURI_TARGET
+
+      - name: Verify project version
+        id: version
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tauri = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $frontend = Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json
+          $cargo = cargo metadata --manifest-path src-tauri/Cargo.toml --locked --no-deps --format-version 1 | ConvertFrom-Json
+          $rust = $cargo.packages | Where-Object name -eq 'pc-timer'
+          $version = $tauri.version
+          if ($version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or $version -cne $frontend.version -or $version -cne $rust.version) {
+            throw 'package.json, tauri.conf.json and Cargo.toml must agree on a version (X.Y.Z).'
+          }
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - uses: voidzero-dev/setup-vp@v1.22.0
+        with:
+          node-version: 26.13.1
+          run-install: false
+          cache: true
+
+      - name: Install locked dependencies
+        run: vp install --frozen-lockfile
+
+      - name: Check frontend and Rust formatting
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          vp check
+          vp test run
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+
+      - name: Build Tauri app and NSIS installer
+        run: pnpm tauri build --ci --target $env:TAURI_TARGET --bundles nsis -- --locked
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --target $env:TAURI_TARGET
+
+      - name: Prepare versioned downloads
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $tauri = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $build = "src-tauri/target/$env:TAURI_TARGET/release"
+          $assets = Join-Path $env:RUNNER_TEMP 'pc-timer-release'
+          $prefix = "pc-timer-$env:VERSION-windows-x64"
+          $files = [ordered]@{
+            "$prefix-setup.exe" = "$build/bundle/nsis/$($tauri.productName)_$($env:VERSION)_x64-setup.exe"
+            "$prefix-portable.exe" = "$build/pc-timer.exe"
+          }
+
+          New-Item -ItemType Directory -Path $assets | Out-Null
+          $checksums = foreach ($asset in $files.GetEnumerator()) {
+            $file = Get-Item -LiteralPath $asset.Value
+            if ($file.VersionInfo.ProductVersion -cne $env:VERSION -or $file.Length -le 0) {
+              throw "Unexpected executable version or empty file: $($file.Name)"
+            }
+            $destination = Join-Path $assets $asset.Key
+            Copy-Item -LiteralPath $file.FullName -Destination $destination
+            $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($asset.Key)"
+          }
+          [IO.File]::WriteAllText((Join-Path $assets 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n")
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: pc-timer-windows-x64-${{ steps.version.outputs.version }}
+          path: ${{ runner.temp }}/pc-timer-release/
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  publish:
+    name: Publish GitHub Release
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: pc-timer-publish-main
+      queue: max
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: pc-timer-windows-x64-${{ needs.build.outputs.version }}
+          path: release-assets
+
+      - name: Publish verified Windows downloads
+        working-directory: release-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sha256sum --check --strict SHA256SUMS.txt
+          tag="v${VERSION}+build.${GITHUB_RUN_NUMBER}"
+          prefix="pc-timer-$VERSION-windows-x64"
+          tagged_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
+          if [[ -n "$tagged_sha" && "$tagged_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $tag does not point to the built commit $GITHUB_SHA."
+            exit 1
+          fi
+          latest_tag=$(gh api graphql \
+            -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
+            -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { latestRelease { tagName } } }' \
+            --jq '.data.repository.latestRelease.tagName // empty')
+          latest=true
+          if [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\+build\.([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
+            latest=false
+          fi
+          gh release create "$tag" "$prefix-setup.exe" "$prefix-portable.exe" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
+            --title "时区浮标 v$VERSION（构建 $GITHUB_RUN_NUMBER）" --generate-notes

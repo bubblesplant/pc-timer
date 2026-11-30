@@ -24,3 +24,11 @@ pnpm tauri build
 ```
 
 `pnpm tauri build` 生成的 NSIS 安装包在 `src-tauri/target/release/bundle/nsis/`。`pnpm dev` 可在浏览器预览时钟；修改系统时区和任务栏小钟模式只在桌面版可用。运行 `vp test run` 可检查时区换算与夏令时行为。
+
+## GitHub 自动发布
+
+推送到 `main`（`git push origin main`）就会触发发版。检查、测试和打包通过后，流水线会把 **Windows x64 安装包、免安装版和 SHA-256 校验文件**上传到 [Releases](https://github.com/bubblesplant/pc-timer/releases)。不需要手动建标签、上传文件或配置个人访问令牌。
+
+每次自动发版都会创建带构建编号的标签（例如 `v0.3.8+build.42`），指向本次打包的提交。同一应用版本可以多次发版；要升级应用版本时，请同步更新 `package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 和 `src-tauri/Cargo.lock`。
+
+如果只想打包、不发版，在 [Actions](https://github.com/bubblesplant/pc-timer/actions) 的 **Windows build and release** 中点击 **Run workflow**，从运行详情页的 **Artifacts** 下载试用包。当前没有配置代码签名。
