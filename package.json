@@ -1,0 +1,36 @@
+{
+  "name": "pc-timer",
+  "type": "module",
+  "version": "0.3.8",
+  "private": true,
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vue-tsc -b && vp build",
+    "preview": "vp preview",
+    "tauri": "tauri",
+    "lint": "oxlint && eslint",
+    "lint:fix": "oxlint && eslint --fix",
+    "prepare": "vp config"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.12.5",
+    "vue": "3.6.0-rc.16"
+  },
+  "devDependencies": {
+    "@antfu/eslint-config": "^10.0.0",
+    "@commitlint/cli": "^21.2.4",
+    "@commitlint/config-conventional": "^21.2.4",
+    "@tauri-apps/cli": "2.12.6",
+    "@types/node": "^26.6.6",
+    "@vitejs/plugin-vue": "^6.0.11",
+    "@vue/tsconfig": "^0.9.1",
+    "eslint": "10.15.0",
+    "eslint-plugin-format": "^2.0.1",
+    "eslint-plugin-oxlint": "~1.93.0",
+    "oxlint": "~1.93.0",
+    "typescript": "^6.0.3",
+    "vite": "npm:@voidzero-dev/vite-plus-core@1.6.0",
+    "vite-plus": "1.6.0",
+    "vue-tsc": "^3.3.14"
+  }
+}
