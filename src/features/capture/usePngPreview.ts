@@ -1,0 +1,23 @@
+import { onScopeDispose, readonly, shallowRef } from 'vue'
+
+export function usePngPreview() {
+  const url = shallowRef('')
+  let disposed = false
+
+  function replace(next = '', current = true) {
+    if (disposed || !current) {
+      if (next) URL.revokeObjectURL(next)
+      return
+    }
+    if (url.value === next) return
+    if (url.value) URL.revokeObjectURL(url.value)
+    url.value = next
+  }
+
+  onScopeDispose(() => {
+    replace()
+    disposed = true
+  })
+
+  return { url: readonly(url), replace }
+}

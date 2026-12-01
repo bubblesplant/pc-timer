@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 264 240" preserveAspectRatio="xMidYMax slice">
+  <defs>
+    <linearGradient id="lilac" x2="0" y2="1">
+      <stop stop-color="#ded5f4" stop-opacity=".84"/>
+      <stop offset="1" stop-color="#f7e7ec" stop-opacity=".15"/>
+    </linearGradient>
+    <linearGradient id="cream" x2="0" y2="1">
+      <stop stop-color="#fff9f4"/>
+      <stop offset="1" stop-color="#e5d8f4" stop-opacity=".25"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#lilac)" d="M-12 105c14-25 42-31 62-15 6-23 37-27 54-12 19-9 36-2 44 15 18-7 42 2 48 25 16-9 41-2 51 18 15-6 27-1 38 10v94H-12z"/>
+  <path fill="url(#cream)" d="M-12 146c16-22 42-23 56-8 11-12 31-13 44 0 14-14 47-8 52 13 24-6 34 2 43 19 19-13 38-12 54 3 16-6 35-3 48 7v60H-12z"/>
+  <path fill="url(#lilac)" opacity=".48" d="M-12 184c20-24 43-18 60-7 13-12 32-14 47 3 14-8 38-4 48 10 18-11 39-8 57 10 24-8 49-3 85 12v28H-12z"/>
+  <path fill="none" stroke="#c4a9e6" stroke-opacity=".65" d="M48 54v12m-6-6h12m128-2v8m-4-4h8m-65-31v6m-3-3h6"/>
+</svg>

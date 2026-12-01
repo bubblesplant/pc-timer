@@ -1,3 +1,38 @@
 fn main() {
-    tauri_build::build();
+    println!("cargo:rerun-if-changed=icons/app-icon.ico");
+    let manifest = tauri_build::AppManifest::new().commands(&[
+        "get_auto_clicker_state",
+        "configure_auto_clicker",
+        "set_auto_clicker_running",
+        "capabilities",
+        "capture_begin",
+        "capture_get",
+        "capture_read",
+        "capture_update",
+        "capture_commit",
+        "capture_finish",
+        "capture_cancel",
+        "set_compact_mode",
+        "image_read",
+        "image_release",
+        "image_edit",
+        "image_output",
+        "pin_create",
+        "pin_get",
+        "pin_close",
+        "ocr_start",
+        "text_copy",
+        "job_get",
+        "job_cancel",
+        "shortcuts_get",
+        "shortcut_capture_begin",
+        "shortcut_capture_end",
+        "shortcut_set",
+        "get_system_time_zone",
+        "list_system_time_zones",
+        "set_system_time_zone",
+        "open_time_zone_settings",
+    ]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
+        .expect("无法配置泡泡工具箱的命令权限");
 }

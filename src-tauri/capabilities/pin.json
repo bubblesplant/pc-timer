@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pin",
+  "description": "贴图窗口只读取、移动与关闭自身贴图。",
+  "windows": ["pin-*"],
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "allow-pin-get",
+    "allow-pin-close",
+    "allow-image-read"
+  ]
+}

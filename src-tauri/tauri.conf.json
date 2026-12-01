@@ -13,9 +13,9 @@
     "windows": [
       {
         "label": "main",
-        "title": "时区浮标",
-        "width": 508,
-        "height": 695,
+        "title": "泡泡工具箱",
+        "width": 1040,
+        "height": 720,
         "minWidth": 388,
         "minHeight": 460,
         "transparent": true,
@@ -23,18 +23,20 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'",
-      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'",
+      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://localhost:1420; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'"
     }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico"],
+    "icon": ["icons/app-icon.ico"],
     "windows": {
       "nsis": {
         "languages": ["SimpChinese"],
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerIcon": "icons/app-icon.ico",
+        "uninstallerIcon": "icons/app-icon.ico"
       }
     }
   }

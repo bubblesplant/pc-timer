@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "ocr/tesseract.exe": "ocr/tesseract.exe",
+      "ocr/sources.json": "ocr/sources.json",
+      "ocr/tessdata/eng.traineddata": "ocr/tessdata/eng.traineddata",
+      "ocr/tessdata/chi_sim.traineddata": "ocr/tessdata/chi_sim.traineddata",
+      "ocr/licenses/tesseract.txt": "ocr/licenses/tesseract.txt",
+      "ocr/licenses/tesseract-authors.txt": "ocr/licenses/tesseract-authors.txt",
+      "ocr/licenses/leptonica.txt": "ocr/licenses/leptonica.txt",
+      "ocr/licenses/tessdata-fast.txt": "ocr/licenses/tessdata-fast.txt"
+    }
+  }
+}

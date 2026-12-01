@@ -1,19 +1,96 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use tauri::{RunEvent, WindowEvent};
+
+mod auto_clicker;
+mod capture;
 mod compact;
+mod image_tools;
+mod shortcuts;
 mod taskbar_clock;
 mod time_zone;
+mod toolbox_error;
+mod tray;
 
 fn main() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        .manage(capture::CaptureManager::default())
         .manage(compact::CompactMode::default())
+        .manage(image_tools::ImageTools::default())
+        .manage(shortcuts::Shortcuts::default())
+        .setup(|app| {
+            shortcuts::install(app);
+            auto_clicker::setup(app);
+            shortcuts::load_capture_binding(app.handle());
+            if let Err(error) = tray::setup(app) {
+                eprintln!("无法创建通知区入口：{error}");
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
+            auto_clicker::get_auto_clicker_state,
+            auto_clicker::configure_auto_clicker,
+            auto_clicker::set_auto_clicker_running,
+            capture::capabilities,
+            capture::capture_begin,
+            capture::capture_get,
+            capture::capture_read,
+            capture::capture_update,
+            capture::capture_commit,
+            capture::capture_finish,
+            capture::capture_cancel,
             compact::set_compact_mode,
+            image_tools::image_read,
+            image_tools::image_release,
+            image_tools::image_edit,
+            image_tools::image_output,
+            image_tools::pin_create,
+            image_tools::pin_get,
+            image_tools::pin_close,
+            image_tools::ocr_start,
+            image_tools::text_copy,
+            image_tools::job_get,
+            image_tools::job_cancel,
+            shortcuts::shortcuts_get,
+            shortcuts::shortcut_capture_begin,
+            shortcuts::shortcut_capture_end,
+            shortcuts::shortcut_set,
             time_zone::get_system_time_zone,
             time_zone::list_system_time_zones,
             time_zone::set_system_time_zone,
             time_zone::open_time_zone_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("无法启动时区浮标");
+        .build(tauri::generate_context!())
+        .expect("无法启动泡泡工具箱");
+    app.run(|app, event| match event {
+        RunEvent::WindowEvent { label, event, .. } => match event {
+            WindowEvent::Focused(false) if label == "main" => {
+                shortcuts::cancel_inactive_observer();
+            }
+            WindowEvent::CloseRequested { api, .. } if label == "main" => {
+                api.prevent_close();
+                app.exit(0);
+            }
+            WindowEvent::CloseRequested { .. } if label.starts_with("capture-") => {
+                capture::window_closed(app, &label);
+            }
+            WindowEvent::Destroyed => {
+                if label == "main" {
+                    shortcuts::stop_recording();
+                    auto_clicker::shutdown(app);
+                }
+                if label == "main" || label.starts_with("capture-") {
+                    capture::window_closed(app, &label);
+                    image_tools::release_image_owner(app, &label);
+                }
+            }
+            _ => {}
+        },
+        RunEvent::ExitRequested { .. } | RunEvent::Exit => {
+            shortcuts::stop_recording();
+            capture::shutdown(app);
+            auto_clicker::shutdown(app);
+        }
+        _ => {}
+    });
 }

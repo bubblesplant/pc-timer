@@ -1,6 +1,11 @@
 <script setup vapor lang="ts">
+import type { ToolboxPage } from './features/toolbox/toolboxApi'
 import { isTauri } from '@tauri-apps/api/core'
 import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import AutoClickerPanel from './features/auto-clicker/AutoClickerPanel.vue'
+import { useAutoClicker } from './features/auto-clicker/useAutoClicker'
+import CaptureWorkspace from './features/capture/CaptureWorkspace.vue'
+import { useCaptureWorkspace } from './features/capture/useCaptureWorkspace'
 import HomeClockCard from './features/clocks/HomeClockCard.vue'
 import SystemClockCard from './features/clocks/SystemClockCard.vue'
 import { useClockTick } from './features/clocks/useClockTick'
@@ -10,12 +15,27 @@ import TaskbarClock from './features/taskbar/TaskbarClock.vue'
 import TaskbarModeButtons from './features/taskbar/TaskbarModeButtons.vue'
 import { useTaskbarClock } from './features/taskbar/useTaskbarClock'
 import TimeZoneDialog from './features/time-zone/TimeZoneDialog.vue'
+import ShortcutSettings from './features/toolbox/ShortcutSettings.vue'
+import ToolboxSidebar from './features/toolbox/ToolboxSidebar.vue'
 
 const desktop = isTauri()
+const page = ref<ToolboxPage>('clock')
 const notice = ref('')
 const timeZoneDialog = useTemplateRef('time-zone-dialog')
 const taskbarClock = useTemplateRef('taskbar-clock')
 const taskbarControls = useTemplateRef('taskbar-controls')
+const clicker = useAutoClicker(desktop)
+const { running, stopping, canStop, stop } = clicker
+const capture = useCaptureWorkspace(desktop)
+
+const pageNames: Record<ToolboxPage, string> = {
+  clock: '时区时钟',
+  clicker: '鼠标连点',
+  capture: '截图录屏',
+  pin: '贴图与拼图',
+  translate: '翻译',
+  settings: '设置',
+}
 
 const { instant, dateTime, tick } = useClockTick()
 const { initialTimeZone, homeTimeZone, homeClock, homeLabel, homeOptions, saveHomeTimeZone } =
@@ -117,110 +137,117 @@ onUnmounted(() => {
     @expand="setCompact(null)"
   />
 
-  <main v-else class="workspace">
-    <header class="masthead">
-      <div class="brand">
-        <img src="/clock.svg" width="44" height="44" alt="" />
-        <div>
-          <h1>时区浮标</h1>
-          <p>你的时间，不随系统走</p>
+  <div v-else class="toolbox-shell">
+    <ToolboxSidebar :page="page" :running="running" @change="page = $event" />
+    <main class="toolbox-content">
+      <header class="toolbox-page-heading">
+        <h1>{{ pageNames[page] }}</h1>
+        <button
+          v-if="running && page !== 'clicker'"
+          type="button"
+          class="toolbox-button"
+          :disabled="!canStop"
+          @click="stop"
+        >
+          {{ stopping ? '停止中…' : '停止连点' }}
+        </button>
+      </header>
+
+      <section v-if="page === 'clock'" class="clock-workspace" aria-label="时间和小钟">
+        <div class="clock-intro">
+          <p class="toolbox-muted">你的时间，不随系统走。</p>
+          <TaskbarModeButtons
+            ref="taskbar-controls"
+            :desktop="desktop"
+            :ready="taskbarReady"
+            :busy="compactBusy"
+            @select="setCompact"
+          />
         </div>
+        <HomeClockCard
+          :reading="homeClock"
+          :date-time="dateTime"
+          :zone-id="homeTimeZone"
+          :zone-label="homeLabel"
+          :disabled="compactBusy"
+          @edit="openTimeZoneDialog('home')"
+        />
+        <SystemClockCard
+          :reading="systemClock"
+          :date-time="dateTime"
+          :zone-id="systemTimeZone?.id"
+          :zone-label="systemLabel"
+          :read-failed="systemReadFailed"
+          :disabled="!desktop || compactBusy"
+          @edit="openTimeZoneDialog('system')"
+        />
+        <footer class="workspace-note">
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 11v5m0-8h.01" />
+          </svg>
+          <p aria-live="polite">
+            {{
+              notice ||
+              (desktop
+                ? '首次使用请确认真实时区。修改 Windows 时区不会影响它。'
+                : '这是网页预览。修改 Windows 时区或使用任务栏时钟，请打开桌面版。')
+            }}
+          </p>
+        </footer>
+        <TimeZoneDialog
+          ref="time-zone-dialog"
+          :home-zone-id="homeTimeZone"
+          :system-zone-id="systemTimeZone?.id"
+          :home-options="homeOptions"
+          :system-options="systemOptions"
+          :loading-system-options="loadingOptions"
+          :load-system-options="loadSystemOptions"
+          :save-home-time-zone="saveHomeTimeZone"
+          :change-system-time-zone="changeSystemTimeZone"
+          :open-windows-settings="openWindowsSettings"
+          @opened="notice = ''"
+          @saved="notice = $event"
+        />
+      </section>
+
+      <div v-else-if="page === 'clicker'" class="clock-workspace">
+        <AutoClickerPanel :desktop="desktop" :controller="clicker" @shortcuts="page = 'settings'" />
       </div>
-      <TaskbarModeButtons
-        ref="taskbar-controls"
-        :desktop="desktop"
-        :ready="taskbarReady"
-        :busy="compactBusy"
-        @select="setCompact"
-      />
-    </header>
-
-    <HomeClockCard
-      :reading="homeClock"
-      :date-time="dateTime"
-      :zone-id="homeTimeZone"
-      :zone-label="homeLabel"
-      :disabled="compactBusy"
-      @edit="openTimeZoneDialog('home')"
-    />
-    <SystemClockCard
-      :reading="systemClock"
-      :date-time="dateTime"
-      :zone-id="systemTimeZone?.id"
-      :zone-label="systemLabel"
-      :read-failed="systemReadFailed"
-      :disabled="!desktop || compactBusy"
-      @edit="openTimeZoneDialog('system')"
-    />
-
-    <footer class="workspace-note">
-      <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 11v5m0-8h.01" />
-      </svg>
-      <p aria-live="polite">
-        {{
-          notice ||
-          (desktop
-            ? '首次使用请确认真实时区。修改 Windows 时区不会影响它。'
-            : '这是网页预览。修改 Windows 时区或使用任务栏时钟，请打开桌面版。')
-        }}
-      </p>
-    </footer>
-
-    <TimeZoneDialog
-      ref="time-zone-dialog"
-      :home-zone-id="homeTimeZone"
-      :system-zone-id="systemTimeZone?.id"
-      :home-options="homeOptions"
-      :system-options="systemOptions"
-      :loading-system-options="loadingOptions"
-      :load-system-options="loadSystemOptions"
-      :save-home-time-zone="saveHomeTimeZone"
-      :change-system-time-zone="changeSystemTimeZone"
-      :open-windows-settings="openWindowsSettings"
-      @opened="notice = ''"
-      @saved="notice = $event"
-    />
-  </main>
+      <CaptureWorkspace v-else-if="page === 'capture'" :desktop="desktop" :controller="capture" />
+      <section v-else-if="page === 'pin'" class="toolbox-paper toolbox-planned">
+        <h2>静态贴图</h2>
+        <p class="toolbox-muted">从截图工具条点击「贴到桌面」，即可打开独立置顶的图片窗口。</p>
+        <div>
+          <button type="button" class="toolbox-button" @click="page = 'capture'">
+            前往截图标注
+          </button>
+        </div>
+        <strong>计划中</strong>
+        <p class="toolbox-muted">更多贴图类型、贴图分组和独立拼图将在第二批交付。</p>
+      </section>
+      <section v-else-if="page === 'translate'" class="toolbox-paper toolbox-planned">
+        <strong>计划中</strong>
+        <h2>翻译与高级识别</h2>
+        <p class="toolbox-muted">翻译将在后续批次交付。当前可在截图中离线识字、校对和复制文字。</p>
+      </section>
+      <ShortcutSettings v-else :desktop="desktop" :clicker-running="running" />
+    </main>
+  </div>
 </template>
 
 <style scoped>
-.workspace {
-  width: min(100%, 590px);
-  margin-inline: auto;
-  padding: 28px clamp(16px, 5vw, 32px) 24px;
+.clock-workspace {
+  max-width: 680px;
 }
 
-.masthead,
-.brand {
+.clock-intro {
   display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
   align-items: center;
-  gap: 12px;
-}
-
-.masthead {
   justify-content: space-between;
-  margin-bottom: 24px;
-}
-
-.brand img {
-  display: block;
-  flex: none;
-  box-shadow: 0 3px 8px #1d46bb28;
-  border-radius: 11px;
-}
-
-.brand h1 {
-  font-size: 21px;
-  font-weight: 750;
-  line-height: 1.3;
-}
-
-.brand p {
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 12px;
+  margin-bottom: 12px;
 }
 
 .workspace-note {
@@ -241,14 +268,5 @@ onUnmounted(() => {
 .workspace-note p {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-@media (max-width: 410px) {
-  .workspace {
-    padding-top: 20px;
-  }
-  .masthead {
-    margin-bottom: 18px;
-  }
 }
 </style>

@@ -1,0 +1,20 @@
+{
+  "tesseract": {
+    "version": "5.5.2",
+    "directory": "tesseract-5.5.2",
+    "url": "https://codeload.github.com/tesseract-ocr/tesseract/tar.gz/refs/tags/5.5.2",
+    "sha256": "6235ea0dae45ea137f59c09320406f5888383741924d98855bd2ce0d16b54f21"
+  },
+  "leptonica": {
+    "version": "1.86.0",
+    "directory": "leptonica-1.86.0",
+    "url": "https://github.com/DanBloomberg/leptonica/releases/download/1.86.0/leptonica-1.86.0.tar.gz",
+    "sha256": "1fa08e40bb37fd45802d5e6e7b43927449a5c47d4608ef99d3bd3f0fa76baedc"
+  },
+  "tessdata_fast": {
+    "commit": "a8ba5063ab8013372a20e300da0c97ee46b92b07",
+    "eng.traineddata": "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2",
+    "chi_sim.traineddata": "a5fcb6f0db1e1d6d8522f39db4e848f05984669172e584e8d76b6b3141e1f730",
+    "LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+  }
+}

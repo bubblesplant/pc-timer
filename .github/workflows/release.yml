@@ -12,7 +12,7 @@ jobs:
   build:
     name: Build Windows x64
     runs-on: windows-2025
-    timeout-minutes: 35
+    timeout-minutes: 50
     env:
       RUSTUP_TOOLCHAIN: 1.99.0
       TAURI_TARGET: x86_64-pc-windows-msvc
@@ -57,8 +57,11 @@ jobs:
           vp test run
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
+      - name: Build and verify offline OCR resources
+        run: ./scripts/prepare-windows-ocr.ps1
+
       - name: Build Tauri app and NSIS installer
-        run: pnpm tauri build --ci --target $env:TAURI_TARGET --bundles nsis -- --locked
+        run: pnpm tauri build --ci --target $env:TAURI_TARGET --bundles nsis --config src-tauri/tauri.ocr.conf.json -- --locked
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --target $env:TAURI_TARGET
@@ -67,7 +70,9 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
+          $ErrorActionPreference = 'Stop'
           $tauri = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+          $ocr = Get-Content -Raw -LiteralPath 'src-tauri/tauri.ocr.conf.json' | ConvertFrom-Json -AsHashtable
           $build = "src-tauri/target/$env:TAURI_TARGET/release"
           $assets = Join-Path $env:RUNNER_TEMP 'pc-timer-release'
           $prefix = "pc-timer-$env:VERSION-windows-x64"
@@ -87,6 +92,23 @@ jobs:
             $hash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($asset.Key)"
           }
+
+          $archiveName = "$prefix-portable.zip"
+          $archivePath = Join-Path $assets $archiveName
+          Compress-Archive -LiteralPath "$build/pc-timer.exe", 'src-tauri/ocr' -DestinationPath $archivePath
+          $archive = [IO.Compression.ZipFile]::OpenRead($archivePath)
+          try {
+            $expected = @('pc-timer.exe') + @($ocr.bundle.resources.Values)
+            $entries = $archive.Entries | Where-Object Name
+            $actual = $entries | ForEach-Object { $_.FullName.Replace('\', '/') }
+            if ((Compare-Object $expected $actual -CaseSensitive) -or ($entries | Where-Object Length -le 0)) {
+              throw 'The portable archive does not contain exactly the executable and configured OCR resources.'
+            }
+          } finally {
+            $archive.Dispose()
+          }
+          $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $checksums += "$archiveHash  $archiveName"
           [IO.File]::WriteAllText((Join-Path $assets 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n")
 
           if (Test-Path -LiteralPath 'CHANGELOG.md') {
@@ -131,26 +153,40 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           sha256sum --check --strict SHA256SUMS.txt
-          tag="v${VERSION}+build.${GITHUB_RUN_NUMBER}"
+          tag="v$VERSION"
           prefix="pc-timer-$VERSION-windows-x64"
-          tagged_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
-            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .object.sha")
-          if [[ -n "$tagged_sha" && "$tagged_sha" != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag $tag does not point to the built commit $GITHUB_SHA."
-            exit 1
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false) | [.tag_name, .prerelease] | @tsv')
+          stable_versions=("$VERSION")
+          while IFS=$'\t' read -r released_tag prerelease; do
+            [[ "$released_tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(\+build\.[0-9]+)?$ ]] || continue
+            released_version="${BASH_REMATCH[1]}"
+            if [[ "$released_version" == "$VERSION" ]]; then
+              echo "::notice::Version $VERSION is already published as $released_tag."
+              exit 0
+            fi
+            if [[ "$prerelease" == false ]]; then
+              stable_versions+=("$released_version")
+            fi
+          done <<< "$releases"
+
+          tagged_ref=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
+            --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")
+          if [[ -n "$tagged_ref" ]]; then
+            tagged_sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+            if [[ "$tagged_sha" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $tag does not point to the built commit $GITHUB_SHA."
+              exit 1
+            fi
           fi
-          latest_tag=$(gh api graphql \
-            -f owner="${GITHUB_REPOSITORY%%/*}" -f name="${GITHUB_REPOSITORY#*/}" \
-            -f query='query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { latestRelease { tagName } } }' \
-            --jq '.data.repository.latestRelease.tagName // empty')
           latest=true
-          if [[ "$latest_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\+build\.([1-9][0-9]*)$ ]] && (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
+          if [[ "$(printf '%s\n' "${stable_versions[@]}" | sort -V | tail -n 1)" != "$VERSION" ]]; then
             latest=false
           fi
           notes=(--generate-notes)
           if [[ -s release-notes.md ]]; then
             notes+=(--notes-file release-notes.md)
           fi
-          gh release create "$tag" "$prefix-setup.exe" "$prefix-portable.exe" SHA256SUMS.txt \
+          gh release create "$tag" "$prefix-setup.exe" "$prefix-portable.zip" "$prefix-portable.exe" SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
-            --title "时区浮标 v$VERSION（构建 $GITHUB_RUN_NUMBER）" "${notes[@]}"
+            --title "时区浮标 $tag" "${notes[@]}"

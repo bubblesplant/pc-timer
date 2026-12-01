@@ -42,8 +42,8 @@ export function useTaskbarClock({
     return typeof accent === 'string' && /^#[\da-f]{6}$/i.test(accent) ? accent : undefined
   })
 
-  let compactRequest = 0
   let mounted = false
+  let settingsRequested = false
   const taskbarListeners: UnlistenFn[] = []
 
   async function focusModeButton(mode: CompactMode | null) {
@@ -54,12 +54,20 @@ export function useTaskbarClock({
   }
 
   async function setCompact(mode: CompactMode | null) {
-    if (!taskbarReady.value || compactBusy.value || compact.value === mode) {
+    if (!mounted) {
+      return
+    }
+    if (!taskbarReady.value || compactBusy.value) {
+      if (mode === null) {
+        settingsRequested = true
+      }
+      return
+    }
+    if (mode !== null && compact.value === mode) {
       return
     }
     const previousMode = compact.value
     const keepFocus = isControlFocused(mode)
-    const request = ++compactRequest
     compactBusy.value = true
     compactNotice.value = ''
     if (mode) {
@@ -67,7 +75,7 @@ export function useTaskbarClock({
     }
     try {
       const appearance = await invoke<TaskbarAppearance | null>('set_compact_mode', { mode })
-      if (request !== compactRequest) {
+      if (!mounted || previousMode === mode) {
         return
       }
       taskbarAppearance.value = mode ? (taskbarAppearance.value ?? appearance) : null
@@ -79,45 +87,39 @@ export function useTaskbarClock({
         onExpand()
       }
     } catch (error) {
-      if (request === compactRequest) {
+      if (mounted) {
         if (mode) {
           onNotice(errorMessage(error, '无法显示小钟。请确认系统时钟可见后再试。'))
-        } else {
+        } else if (previousMode) {
           compactNotice.value = errorMessage(error, '无法展开设置，请再试一次。')
+        } else {
+          onNotice(errorMessage(error, '无法展开设置，请再试一次。'))
         }
       }
     } finally {
-      if (request === compactRequest) {
+      if (mounted) {
+        const openAfterSwitch = mode !== null && settingsRequested
+        settingsRequested = false
         compactBusy.value = false
-        if (keepFocus) {
+        if (openAfterSwitch) {
+          await setCompact(null)
+        } else if (keepFocus) {
           await focusModeButton(previousMode ?? mode)
         }
       }
     }
   }
 
-  function onTaskbarUnavailable(payload: string) {
-    const previousMode = compact.value
-    const keepFocus = isControlFocused(null)
-    compactRequest++
-    compact.value = null
-    compactBusy.value = false
-    compactNotice.value = ''
-    taskbarAppearance.value = null
-    onNotice(errorMessage(payload, '找不到 Windows 任务栏上的系统时钟，已返回设置。'))
-    writePreference(compactKey, 'false')
-    onExpand()
-    if (keepFocus) {
-      void focusModeButton(previousMode)
-    }
-  }
-
   async function trackTaskbar<Payload>(event: string, handler: (payload: Payload) => void) {
-    const unlisten = await listen<Payload>(event, ({ payload }) => {
-      if (mounted) {
-        handler(payload)
-      }
-    })
+    const unlisten = await listen<Payload>(
+      event,
+      ({ payload }) => {
+        if (mounted) {
+          handler(payload)
+        }
+      },
+      { target: 'main' },
+    )
     if (mounted) {
       taskbarListeners.push(unlisten)
     } else {
@@ -133,7 +135,9 @@ export function useTaskbarClock({
 
   async function initializeTaskbar() {
     try {
-      await trackTaskbar('taskbar-clock-unavailable', onTaskbarUnavailable)
+      await trackTaskbar('taskbar-settings-requested', () => {
+        void setCompact(null)
+      })
       if (!mounted) {
         return
       }
@@ -146,6 +150,11 @@ export function useTaskbarClock({
         return
       }
       taskbarReady.value = true
+      if (settingsRequested) {
+        settingsRequested = false
+        await setCompact(null)
+        return
+      }
       const savedMode = readPreference(compactKey)
       if (savedMode === 'cover') {
         await setCompact(savedMode)
@@ -169,7 +178,7 @@ export function useTaskbarClock({
 
   onUnmounted(() => {
     mounted = false
-    compactRequest++
+    settingsRequested = false
     stopTaskbarTracking()
   })
 

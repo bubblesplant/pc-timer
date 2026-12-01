@@ -1,0 +1,25 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "capture",
+  "description": "截图遮罩只能访问自身会话与已授权的成图。",
+  "windows": ["capture-*"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-capture-get",
+    "allow-capture-read",
+    "allow-capture-update",
+    "allow-capture-commit",
+    "allow-capture-finish",
+    "allow-capture-cancel",
+    "allow-capabilities",
+    "allow-image-read",
+    "allow-image-edit",
+    "allow-image-output",
+    "allow-pin-create",
+    "allow-ocr-start",
+    "allow-text-copy",
+    "allow-job-get",
+    "allow-job-cancel"
+  ]
+}

@@ -3,41 +3,54 @@ use std::{
     ptr::null_mut,
     sync::{Arc, Mutex, Weak, mpsc},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-use tauri::{Emitter, LogicalUnit, Manager, WebviewWindow, WindowSizeConstraints, async_runtime};
+use tauri::{
+    AppHandle, Emitter, LogicalUnit, Manager, WebviewWindow, WindowSizeConstraints, async_runtime,
+};
 use windows_sys::{
     Win32::{
         Foundation::{ERROR_SUCCESS, HWND},
         System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW},
         UI::WindowsAndMessaging::{
-            GetWindowPlacement, HWND_NOTOPMOST, HWND_TOPMOST, IsWindowVisible, SWP_HIDEWINDOW,
-            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SetWindowPlacement, SetWindowPos, WINDOWPLACEMENT,
+            GetWindowPlacement, HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindowVisible, SW_SHOWNA,
+            SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
         },
     },
     core::{PCWSTR, w},
 };
 
-use crate::taskbar_clock::{self, ClockMode, TaskbarClock};
+use crate::{
+    taskbar_clock::{self, ClockMode, TaskbarClock},
+    tray,
+};
 
 const TRACK_INTERVAL: Duration = Duration::from_millis(350);
-const RESTORE_AFTER: Duration = Duration::from_secs(2);
-const UNAVAILABLE_EVENT: &str = "taskbar-clock-unavailable";
 const APPEARANCE_EVENT: &str = "taskbar-appearance-changed";
 const PERSONALIZE_KEY: PCWSTR =
     w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 const ACCENT_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Accent");
 
 #[derive(Default)]
-pub(crate) struct CompactMode(Mutex<Option<WindowSnapshot>>);
+pub(crate) struct CompactMode(Mutex<CompactState>);
+
+#[derive(Default)]
+struct CompactState {
+    saved: Option<WindowSnapshot>,
+    suspension: Option<CaptureSuspension>,
+}
+
+struct CaptureSuspension {
+    session: u64,
+    restore_visibility: bool,
+}
 
 struct WindowSnapshot {
     normal: NormalWindow,
     mode: ClockMode,
-    clock: TaskbarClock,
-    unavailable_since: Option<Instant>,
+    clock: Option<TaskbarClock>,
     appearance: TaskbarAppearance,
     tracking: Arc<()>,
 }
@@ -154,6 +167,82 @@ fn hide_clock(handle: HWND) -> Result<(), String> {
         },
         "无法收起任务栏小钟",
     )
+}
+
+pub(crate) fn suspend_for_capture(window: &WebviewWindow, session: u64) -> Result<(), String> {
+    let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
+    let state = window.state::<CompactMode>();
+    let mut state = state
+        .0
+        .lock()
+        .map_err(|_| "无法读取窗口状态。".to_owned())?;
+    if state.suspension.is_some() {
+        return Err("窗口正在用于另一项截图。".to_owned());
+    }
+    let restore_visibility = unsafe { IsWindowVisible(handle) != 0 && IsIconic(handle) == 0 };
+    if restore_visibility {
+        hide_clock(handle)?;
+        if unsafe { IsWindowVisible(handle) } != 0 {
+            return Err("截图前未能隐藏时区窗口。".to_owned());
+        }
+    }
+    state.suspension = Some(CaptureSuspension {
+        session,
+        restore_visibility,
+    });
+    Ok(())
+}
+
+pub(crate) fn resume_after_capture(app: &AppHandle, session: u64) -> Result<(), String> {
+    let state = app.state::<CompactMode>();
+    let mut state = state
+        .0
+        .lock()
+        .map_err(|_| "无法读取窗口状态。".to_owned())?;
+    if !state
+        .suspension
+        .as_ref()
+        .is_some_and(|lease| lease.session == session)
+    {
+        return Ok(());
+    }
+    let Some(lease) = state.suspension.take() else {
+        return Ok(());
+    };
+    if !lease.restore_visibility {
+        return Ok(());
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
+    if let Some(saved) = state.saved.as_mut() {
+        if let Some(clock) = saved.clock.filter(TaskbarClock::is_current)
+            && position_clock(&window, handle, &clock, saved.mode == ClockMode::Cover).is_ok()
+        {
+            return Ok(());
+        }
+        saved.clock = None;
+        return hide_clock(handle);
+    }
+    unsafe {
+        SetWindowPos(
+            handle,
+            null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        if IsWindowVisible(handle) == 0 {
+            ShowWindow(handle, SW_SHOWNA);
+        }
+        if IsWindowVisible(handle) == 0 {
+            return Err("截图后无法恢复主窗口。".to_owned());
+        }
+    }
+    Ok(())
 }
 
 fn position_clock(
@@ -281,38 +370,47 @@ fn show_normal(window: &WebviewWindow, handle: HWND, normal: &NormalWindow) -> R
     )
 }
 
+fn place_or_hide<Position>(
+    position: Option<Position>,
+    place: impl FnOnce(&Position) -> bool,
+    hide: impl FnOnce(),
+) -> Option<Position> {
+    let position = position.filter(place);
+    if position.is_none() {
+        hide();
+    }
+    position
+}
+
 fn refresh_taskbar_clock(
     window: &WebviewWindow,
     handle: HWND,
     tracking: &Weak<()>,
-    result: Result<TaskbarClock, &'static str>,
+    clock: Option<TaskbarClock>,
 ) {
     let state = window.state::<CompactMode>();
-    let Ok(mut saved) = state.0.try_lock() else {
+    let Ok(mut state) = state.0.try_lock() else {
         return;
     };
-    let Some(previous) = saved
+    if state.suspension.is_some() {
+        return;
+    }
+    let Some(previous) = state
+        .saved
         .as_mut()
         .filter(|snapshot| tracking.ptr_eq(&Arc::downgrade(&snapshot.tracking)))
     else {
         return;
     };
 
-    let result = result.map_err(str::to_owned).and_then(|clock| {
-        position_clock(window, handle, &clock, previous.mode == ClockMode::Cover)?;
-        previous.clock = clock;
-        Ok(())
-    });
-    if let Err(error) = result {
-        let _ = hide_clock(handle);
-        let since = previous.unavailable_since.get_or_insert_with(Instant::now);
-        if since.elapsed() >= RESTORE_AFTER && show_normal(window, handle, &previous.normal).is_ok()
-        {
-            *saved = None;
-            let _ = window.emit(UNAVAILABLE_EVENT, error);
-        }
-    } else {
-        previous.unavailable_since = None;
+    previous.clock = place_or_hide(
+        clock,
+        |clock| position_clock(window, handle, clock, previous.mode == ClockMode::Cover).is_ok(),
+        || {
+            let _ = hide_clock(handle);
+        },
+    );
+    if previous.clock.is_some() {
         let appearance = taskbar_appearance();
         if appearance != previous.appearance && window.emit(APPEARANCE_EVENT, &appearance).is_ok() {
             previous.appearance = appearance;
@@ -331,7 +429,7 @@ fn track_taskbar(window: WebviewWindow, handle: isize, mode: ClockMode) -> Resul
                 if owner.strong_count() == 0 {
                     break;
                 }
-                let result = taskbar_clock::locate(handle, mode);
+                let clock = taskbar_clock::locate(handle, mode).ok();
                 if owner.strong_count() == 0 {
                     break;
                 }
@@ -339,7 +437,7 @@ fn track_taskbar(window: WebviewWindow, handle: isize, mode: ClockMode) -> Resul
                 let tracking = owner.clone();
                 let (finished, update) = mpsc::channel();
                 let scheduled = window.run_on_main_thread(move || {
-                    refresh_taskbar_clock(&window_to_update, handle as HWND, &tracking, result);
+                    refresh_taskbar_clock(&window_to_update, handle as HWND, &tracking, clock);
                     let _ = finished.send(());
                 });
                 if scheduled.is_err() || update.recv().is_err() {
@@ -357,24 +455,31 @@ fn apply_compact_mode(
 ) -> Result<Option<TaskbarAppearance>, String> {
     let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
     let state = window.state::<CompactMode>();
-    let mut saved = state
+    let mut state = state
         .0
         .lock()
         .map_err(|_| "无法读取窗口状态。".to_owned())?;
+    if state.suspension.is_some() {
+        return Err("请先完成或取消当前截图。".to_owned());
+    }
+    let saved = &mut state.saved;
     if let Some((mode, clock)) = placement {
         if let Some(previous) = saved.as_mut() {
             if previous.mode != mode {
                 let tracking = track_taskbar(window.clone(), handle as isize, mode)?;
                 if let Err(error) = position_clock(window, handle, &clock, false) {
                     let _ = hide_clock(handle);
+                    previous.clock = None;
                     return Err(error);
                 }
                 previous.mode = mode;
-                previous.clock = clock;
+                previous.clock = Some(clock);
                 previous.tracking = tracking;
-                previous.unavailable_since = None;
             }
             return Ok(Some(previous.appearance.clone()));
+        }
+        if !tray::is_registered(window.app_handle()) {
+            return Err("Windows 通知区入口不可用，已保留设置窗口。请稍后再试。".to_owned());
         }
         let appearance = taskbar_appearance();
         let normal = snapshot(window, handle)?;
@@ -387,16 +492,15 @@ fn apply_compact_mode(
         *saved = Some(WindowSnapshot {
             normal,
             mode,
-            clock,
-            unavailable_since: None,
+            clock: Some(clock),
             appearance: appearance.clone(),
             tracking,
         });
         return Ok(Some(appearance));
     } else if let Some(previous) = saved.as_ref() {
         if let Err(error) = show_normal(window, handle, &previous.normal) {
-            if previous.unavailable_since.is_none() && previous.clock.is_current() {
-                show_clock(window, handle, &previous.clock)
+            if let Some(clock) = previous.clock.filter(TaskbarClock::is_current) {
+                show_clock(window, handle, &clock)
                     .map_err(|restore_error| format!("{error}；{restore_error}"))?;
             } else {
                 let _ = hide_clock(handle);
@@ -405,6 +509,14 @@ fn apply_compact_mode(
         }
         *saved = None;
     }
+    drop(state);
+    if window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+    }
+    if !window.is_visible().unwrap_or(true) {
+        let _ = window.show();
+    }
+    let _ = window.set_focus();
     Ok(None)
 }
 
@@ -441,10 +553,45 @@ pub(crate) async fn set_compact_mode(
 
 #[cfg(test)]
 mod tests {
-    use super::accent_rgb;
+    use std::cell::Cell;
+
+    use super::{accent_rgb, place_or_hide};
 
     #[test]
     fn converts_the_taskbar_accent_to_opaque_rgb() {
         assert_eq!(accent_rgb(0xff9e_5a00), "#005a9e");
+    }
+
+    #[test]
+    fn hides_until_a_fresh_position_can_be_used() {
+        let visible_at = Cell::new(None);
+        let refresh = |position| {
+            place_or_hide(
+                position,
+                |position| {
+                    visible_at.set(Some(*position));
+                    true
+                },
+                || visible_at.set(None),
+            )
+        };
+
+        assert_eq!(refresh(Some(100)), Some(100));
+        for _tick in 0..10 {
+            assert_eq!(refresh(None), None);
+            assert_eq!(visible_at.get(), None);
+        }
+        assert_eq!(refresh(Some(200)), Some(200));
+        assert_eq!(visible_at.get(), Some(200));
+    }
+
+    #[test]
+    fn hides_when_windows_rejects_the_position() {
+        let hidden = Cell::new(false);
+        assert_eq!(
+            place_or_hide(Some(100), |_| false, || hidden.set(true)),
+            None
+        );
+        assert!(hidden.get());
     }
 }
