@@ -1,7 +1,7 @@
 use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
 use windows_sys::{
     Win32::{
-        Foundation::{HWND, LPARAM, POINT, RECT},
+        Foundation::{HWND, LPARAM, RECT},
         Graphics::Gdi::{
             GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
             MONITORINFO, MonitorFromWindow,
@@ -10,9 +10,9 @@ use windows_sys::{
             HiDpi::GetDpiForWindow,
             Shell::{ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage},
             WindowsAndMessaging::{
-                EnumChildWindows, EnumWindows, GA_ROOT, GetAncestor, GetClassNameW,
-                GetForegroundWindow, GetShellWindow, GetWindowRect, GetWindowThreadProcessId,
-                IsWindowVisible, WindowFromPoint,
+                EnumChildWindows, EnumWindows, GA_ROOT, GW_HWNDPREV, GetAncestor, GetClassNameW,
+                GetForegroundWindow, GetShellWindow, GetWindow, GetWindowRect,
+                GetWindowThreadProcessId, IsWindowVisible,
             },
         },
     },
@@ -75,12 +75,18 @@ impl TaskbarClock {
             })
     }
 
-    pub(crate) fn taskbar_covers_target(&self) -> bool {
-        let center = POINT {
-            x: self.bounds.position.x + self.bounds.size.width as i32 / 2,
-            y: self.bounds.position.y + self.bounds.size.height as i32 / 2,
-        };
-        unsafe { GetAncestor(WindowFromPoint(center), GA_ROOT) == self.taskbar.handle as HWND }
+    pub(crate) fn is_below_overlay(&self, overlay: HWND) -> bool {
+        let mut window = self.taskbar.handle as HWND;
+        for _ in 0..1024 {
+            window = unsafe { GetWindow(window, GW_HWNDPREV) };
+            if window.is_null() {
+                return false;
+            }
+            if window == overlay {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn fullscreen_is_active(&self, overlay: HWND) -> bool {

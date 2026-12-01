@@ -306,7 +306,8 @@ fn position_clock(
             return Err("Windows 未能把小钟限制在指定范围内。".to_owned());
         }
     }
-    if unsafe { IsWindowVisible(handle) } != 0 && !clock.taskbar_covers_target() {
+    if unsafe { IsWindowVisible(handle) } != 0 && (!verify_cover || clock.is_below_overlay(handle))
+    {
         return Ok(());
     }
     native_result(
@@ -323,13 +324,18 @@ fn position_clock(
         },
         "无法显示任务栏小钟",
     )?;
-    if verify_cover && clock.taskbar_covers_target() {
+    if verify_cover && !clock.is_below_overlay(handle) {
         return Err("找到了原时钟，但任务栏仍挡住小钟的位置。〔C9〕".to_owned());
     }
     Ok(())
 }
 
-fn show_clock(window: &WebviewWindow, handle: HWND, clock: &TaskbarClock) -> Result<(), String> {
+fn show_clock(
+    window: &WebviewWindow,
+    handle: HWND,
+    clock: &TaskbarClock,
+    mode: ClockMode,
+) -> Result<(), String> {
     if window_result(window.is_maximized(), "无法读取当前窗口状态")? {
         window_result(window.unmaximize(), "无法退出最大化")?;
     }
@@ -342,7 +348,7 @@ fn show_clock(window: &WebviewWindow, handle: HWND, clock: &TaskbarClock) -> Res
         "无法清除设置窗口的尺寸限制",
     )?;
     window_result(window.set_skip_taskbar(true), "无法隐藏应用的任务栏按钮")?;
-    position_clock(window, handle, clock, false)
+    position_clock(window, handle, clock, mode == ClockMode::Cover)
 }
 
 fn show_normal(window: &WebviewWindow, handle: HWND, normal: &NormalWindow) -> Result<(), String> {
@@ -488,9 +494,18 @@ fn apply_compact_mode(
         if let Some(previous) = saved.as_mut() {
             if previous.mode != mode {
                 let tracking = track_taskbar(window.clone(), handle as isize, mode)?;
-                if let Err(error) = position_clock(window, handle, &clock, false) {
-                    let _ = hide_clock(handle);
-                    previous.clock = None;
+                if let Err(error) = position_clock(window, handle, &clock, mode == ClockMode::Cover)
+                {
+                    previous.clock = place_or_hide(
+                        previous.clock,
+                        |clock| {
+                            position_clock(window, handle, clock, previous.mode == ClockMode::Cover)
+                                .is_ok()
+                        },
+                        || {
+                            let _ = hide_clock(handle);
+                        },
+                    );
                     return Err(error);
                 }
                 previous.mode = mode;
@@ -505,7 +520,7 @@ fn apply_compact_mode(
         let appearance = taskbar_appearance();
         let normal = snapshot(window, handle)?;
         let tracking = track_taskbar(window.clone(), handle as isize, mode)?;
-        if let Err(error) = show_clock(window, handle, &clock) {
+        if let Err(error) = show_clock(window, handle, &clock, mode) {
             show_normal(window, handle, &normal)
                 .map_err(|restore_error| format!("{error}；{restore_error}"))?;
             return Err(error);
@@ -523,7 +538,7 @@ fn apply_compact_mode(
             if tray_hidden {
                 let _ = hide_clock(handle);
             } else if let Some(clock) = previous.clock.filter(TaskbarClock::is_current) {
-                show_clock(window, handle, &clock)
+                show_clock(window, handle, &clock, previous.mode)
                     .map_err(|restore_error| format!("{error}；{restore_error}"))?;
             } else {
                 let _ = hide_clock(handle);
