@@ -8,8 +8,8 @@ use tauri::{
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
     UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowRect, HMENU, MF_SEPARATOR,
-        MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowRect, HMENU,
+        MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
         TrackPopupMenu,
     },
 };
@@ -19,6 +19,7 @@ use super::{
 };
 
 const MAX_PINS: usize = 12;
+const PIN_SHADOW_INSET: f64 = 18.0;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,8 +124,8 @@ fn show_pin(
     let image_scale = (max_width / image_width)
         .min(max_height / image_height)
         .min(1.0);
-    let width = (image_width * image_scale).max(112.0);
-    let height = (image_height * image_scale).max(72.0);
+    let width = (image_width * image_scale).max(112.0) + PIN_SHADOW_INSET * 2.0;
+    let height = (image_height * image_scale).max(72.0) + PIN_SHADOW_INSET * 2.0;
     let url = format!("/?window=pin&pinId={}", snapshot.pin_id);
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("桌面贴图")
@@ -214,7 +215,10 @@ pub(crate) fn pin_get(
         .ok_or_else(|| CommandError::denied("此贴图已关闭。"))
 }
 
-pub(super) fn authorize_output(window: &WebviewWindow, image: &ImageRef) -> Result<(), CommandError> {
+pub(super) fn authorize_output(
+    window: &WebviewWindow,
+    image: &ImageRef,
+) -> Result<(), CommandError> {
     let tools = ImageTools::get(window.app_handle())?;
     if tools
         .pins()?
@@ -296,8 +300,22 @@ fn show_menu(
         || !append(2, "保存 PNG…")
         || !append(3, "复制并关闭")
         || !separator()
-        || !append(4, if locked { "解除锁定" } else { "锁定贴图" })
-        || !append(5, if locked { "关闭贴图" } else { "关闭贴图\tEsc" })
+        || !append(
+            4,
+            if locked {
+                "解除锁定"
+            } else {
+                "锁定贴图"
+            },
+        )
+        || !append(
+            5,
+            if locked {
+                "关闭贴图"
+            } else {
+                "关闭贴图\tEsc"
+            },
+        )
     {
         return Err(CommandError::io("无法创建贴图菜单项目。"));
     }
@@ -345,7 +363,11 @@ pub(crate) async fn pin_menu(
             .ok_or_else(|| CommandError::denied("此贴图已关闭。"))?;
         let selected = show_menu(&window, request.near_cursor, locked)?;
         let mut pins = tools.pins()?;
-        let snapshot = &mut pins.entries.get_mut(&label).ok_or_else(unavailable)?.snapshot;
+        let snapshot = &mut pins
+            .entries
+            .get_mut(&label)
+            .ok_or_else(unavailable)?
+            .snapshot;
         let action = match selected {
             Some(PinMenuSelection::ToggleLock) => {
                 if snapshot.locked == locked {

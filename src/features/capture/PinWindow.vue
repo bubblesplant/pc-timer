@@ -162,12 +162,14 @@ onUnmounted(() => {
 
 <style scoped>
 .pin-window {
+  --pin-shadow-inset: 18px;
   position: fixed;
   inset: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   overflow: hidden;
-  background: #292239;
+  padding: var(--pin-shadow-inset);
   user-select: none;
 }
 
@@ -175,13 +177,14 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   object-fit: contain;
+  filter: drop-shadow(0 0 1px #2e213a80) drop-shadow(0 4px 6px #26183070);
 }
 
 .pin-message {
   position: absolute;
-  right: 8px;
-  bottom: 8px;
-  left: 8px;
+  right: calc(var(--pin-shadow-inset) + 8px);
+  bottom: calc(var(--pin-shadow-inset) + 8px);
+  left: calc(var(--pin-shadow-inset) + 8px);
   padding: 5px;
   border-radius: 6px;
   background: var(--paper-bright);

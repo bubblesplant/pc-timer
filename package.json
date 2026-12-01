@@ -10,6 +10,7 @@
     "tauri": "tauri",
     "lint": "oxlint && eslint",
     "lint:fix": "oxlint && eslint --fix",
+    "check:rust-format": "cargo fmt --manifest-path src-tauri/Cargo.toml -- --check",
     "release:version": "changeset version && node scripts/sync-tauri-version.mjs && vp fmt CHANGELOG.md",
     "prepare": "vp config"
   },

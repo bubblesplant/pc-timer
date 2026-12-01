@@ -18,6 +18,8 @@ export default defineConfig({
     sortPackageJson: false,
   },
   staged: {
-    '*.{js,ts,vue,json,jsonc}': 'vp check --fix',
+    '*.{js,ts,vue,json,jsonc,css,html,md,yml,yaml}': 'vp check --fix',
+    '{src-tauri/**/*.{rs,toml},rust-toolchain.toml,rustfmt.toml,.rustfmt.toml}': () =>
+      'vp run check:rust-format',
   },
 })

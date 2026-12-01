@@ -44,12 +44,14 @@ Windows 桌面小工具：时区时钟、鼠标连点和截图标注。主窗为
 项目由 `pnpm create bubbles@latest . --template vp-vue-eslint-vapor` 初始化，使用 Vite+、Vue Vapor 和 Tauri 2。Windows 构建需要 Vite+ (`vp`)、Node.js、pnpm、Rust MSVC、Visual Studio C++ Build Tools 和 WebView2。
 
 ```powershell
-pnpm install
+vp install
 pnpm tauri dev
 pnpm tauri build
 ```
 
 `pnpm tauri build` 生成的 NSIS 安装包在 `src-tauri/target/release/bundle/nsis/`。`pnpm dev` 可在浏览器预览界面；修改系统时区、任务栏小钟和鼠标连点只在 Windows 桌面版可用。运行 `vp test run` 可检查时钟和设置界面的行为。
+
+`vp install` 会尝试启用仓库的 Vite+ 提交钩子；用 `vp hooks status` 查看，未启用时运行 `vp hooks enable`。提交时会自动整理暂存的前端与文档文件，暂存 Rust 源码或格式配置时则执行与 CI 相同的 `vp run check:rust-format`。Rust 版本由 `rust-toolchain.toml` 固定；格式检查失败时，运行 `cargo fmt --manifest-path src-tauri/Cargo.toml`，重新暂存 Rust 文件再提交。
 
 普通本地构建不包含离线识字资源。需要构建带离线识字的安装包时，先准备 PowerShell 7.4+、CMake 和 Visual Studio 2022 x64 C++ 工具，再在同一个 PowerShell 窗口运行：
 

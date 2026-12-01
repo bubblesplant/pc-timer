@@ -14,7 +14,6 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 50
     env:
-      RUSTUP_TOOLCHAIN: 1.99.0
       TAURI_TARGET: x86_64-pc-windows-msvc
       VP_PNPM_VERSION: 12.23.0
     outputs:
@@ -25,7 +24,11 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust
-        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --target $env:TAURI_TARGET
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup show
+          rustup component add rustfmt
+          rustup target add $env:TAURI_TARGET
 
       - name: Verify project version
         id: version
@@ -55,7 +58,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           vp check
           vp test run
-          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          vp run check:rust-format
 
       - name: Build and verify offline OCR resources
         run: ./scripts/prepare-windows-ocr.ps1
