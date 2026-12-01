@@ -310,7 +310,11 @@ pub(crate) async fn image_output(
     request: ImageOutputRequest,
 ) -> Result<JobSnapshot, CommandError> {
     let owner = window.label();
-    require_workspace(owner)?;
+    if owner.starts_with("pin-") {
+        super::pins::authorize_output(&window, &request.image)?;
+    } else {
+        require_workspace(owner)?;
+    }
     if request
         .options
         .and_then(|options| options.format)

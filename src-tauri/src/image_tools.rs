@@ -11,13 +11,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use image::codecs::png::PngEncoder;
 use image::{ExtendedColorType, ImageEncoder, RgbaImage};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, WebviewWindow, async_runtime};
 
 use crate::toolbox_error::CommandError;
 use annotate::EditChange;
-use assets::{Assets, ImageVersion};
+use assets::{Assets, ImageVersion, Operations};
 use jobs::Jobs;
 use pins::Pins;
 
@@ -29,11 +29,12 @@ pub(crate) use jobs::{
 pub(crate) use jobs::{image_output, job_cancel, job_get};
 pub(crate) use ocr::__tauri_command_name_ocr_start;
 pub(crate) use ocr::{__cmd__ocr_start, ocr_languages, ocr_start};
-pub(crate) use pins::{__cmd__pin_close, __cmd__pin_create, __cmd__pin_get};
+pub(crate) use pins::{__cmd__pin_close, __cmd__pin_create, __cmd__pin_get, __cmd__pin_menu};
 pub(crate) use pins::{
     __tauri_command_name_pin_close, __tauri_command_name_pin_create, __tauri_command_name_pin_get,
+    __tauri_command_name_pin_menu,
 };
-pub(crate) use pins::{pin_close, pin_create, pin_get};
+pub(crate) use pins::{pin_close, pin_create, pin_get, pin_menu};
 
 pub(crate) const MAX_IMAGE_SIDE: u32 = 16_384;
 pub(crate) const MAX_IMAGE_PIXELS: u64 = 20_000_000;
@@ -200,6 +201,7 @@ pub(crate) struct ImageReadRequest {
     image: ImageRef,
     variant: ImageVariant,
     max_edge_px: Option<u32>,
+    omit_annotation: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -216,6 +218,12 @@ pub(crate) async fn image_read(
     window: WebviewWindow,
     request: ImageReadRequest,
 ) -> Result<Response, CommandError> {
+    if request.omit_annotation.is_some() {
+        require_workspace(window.label())?;
+        if !matches!(request.variant, ImageVariant::Preview) {
+            return Err(CommandError::invalid("隐藏标注仅用于编辑预览。"));
+        }
+    }
     let app = window.app_handle().clone();
     let owner = window.label().to_string();
     let (default_edge, limit) = match request.variant {
@@ -230,7 +238,11 @@ pub(crate) async fn image_read(
     async_runtime::spawn_blocking(move || {
         let tools = ImageTools::get(&app)?;
         let _permit = tools.render_permit()?;
-        let image = tools.get_image(&request.image, &owner)?.load()?;
+        let version = tools.get_image(&request.image, &owner)?;
+        let image = match request.omit_annotation {
+            Some(index) => version.load_without(index)?,
+            None => version.load()?,
+        };
         let (width, height) = image.dimensions();
         let longest_edge = width.max(height);
         let png = if longest_edge > edge {
@@ -281,6 +293,30 @@ pub(crate) async fn image_edit(
     })
     .await
     .map_err(|_| CommandError::io("图片编辑未完成。"))?
+}
+
+pub(crate) struct ImageAnnotations(Operations);
+
+impl Serialize for ImageAnnotations {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(std::sync::Arc::as_ref))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ImageAnnotationsRequest {
+    image: ImageRef,
+}
+
+#[tauri::command]
+pub(crate) fn image_annotations(
+    window: WebviewWindow,
+    request: ImageAnnotationsRequest,
+) -> Result<ImageAnnotations, CommandError> {
+    require_workspace(window.label())?;
+    let image = ImageTools::get(window.app_handle())?.get_image(&request.image, window.label())?;
+    Ok(ImageAnnotations(image.into_operations()))
 }
 
 #[derive(Deserialize)]

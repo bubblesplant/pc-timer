@@ -5,6 +5,14 @@ use tauri::{
     Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
     WindowEvent,
 };
+use windows_sys::Win32::{
+    Foundation::{POINT, RECT},
+    UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowRect, HMENU, MF_SEPARATOR,
+        MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+        TrackPopupMenu,
+    },
+};
 
 use super::{
     CommandError, ImageRef, ImageTools, grant_image, release_image_owner, require_workspace,
@@ -18,6 +26,7 @@ pub(crate) struct PinSnapshot {
     pin_id: String,
     revision: u64,
     image: ImageRef,
+    locked: bool,
 }
 
 struct Pin {
@@ -54,6 +63,7 @@ impl Pins {
             pin_id: self.next_id.to_string(),
             revision: 1,
             image,
+            locked: false,
         };
         self.entries.insert(
             pin_label(&snapshot.pin_id),
@@ -114,7 +124,7 @@ fn show_pin(
         .min(max_height / image_height)
         .min(1.0);
     let width = (image_width * image_scale).max(112.0);
-    let height = (image_height * image_scale + 30.0).max(72.0);
+    let height = (image_height * image_scale).max(72.0);
     let url = format!("/?window=pin&pinId={}", snapshot.pin_id);
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("桌面贴图")
@@ -202,6 +212,158 @@ pub(crate) fn pin_get(
         .get(&label)
         .map(|pin| pin.snapshot.clone())
         .ok_or_else(|| CommandError::denied("此贴图已关闭。"))
+}
+
+pub(super) fn authorize_output(window: &WebviewWindow, image: &ImageRef) -> Result<(), CommandError> {
+    let tools = ImageTools::get(window.app_handle())?;
+    if tools
+        .pins()?
+        .entries
+        .get(window.label())
+        .is_some_and(|pin| pin.snapshot.image == *image)
+    {
+        Ok(())
+    } else {
+        Err(CommandError::denied("当前窗口只能输出自身贴图。"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct PinMenuRequest {
+    near_cursor: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum PinMenuAction {
+    CopyImage,
+    SaveImage,
+    CopyAndClose,
+    Close,
+}
+
+enum PinMenuSelection {
+    Action(PinMenuAction),
+    ToggleLock,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PinMenuResult {
+    action: Option<PinMenuAction>,
+    revision: u64,
+    locked: bool,
+}
+
+struct PopupMenu(HMENU);
+
+impl Drop for PopupMenu {
+    fn drop(&mut self) {
+        unsafe { DestroyMenu(self.0) };
+    }
+}
+
+fn show_menu(
+    window: &WebviewWindow,
+    near_cursor: bool,
+    locked: bool,
+) -> Result<Option<PinMenuSelection>, CommandError> {
+    let handle = window
+        .hwnd()
+        .map_err(|_| CommandError::io("无法访问贴图窗口。"))?
+        .0;
+    let mut position = POINT::default();
+    if !near_cursor || unsafe { GetCursorPos(&mut position) } == 0 {
+        let mut bounds = RECT::default();
+        if unsafe { GetWindowRect(handle, &mut bounds) } == 0 {
+            return Err(CommandError::io("无法定位贴图菜单。"));
+        }
+        position.x = bounds.left + (bounds.right - bounds.left) / 2;
+        position.y = bounds.top + (bounds.bottom - bounds.top) / 2;
+    }
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return Err(CommandError::io("无法创建贴图菜单。"));
+    }
+    let menu = PopupMenu(menu);
+    let append = |id, text: &str| {
+        let label: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { AppendMenuW(menu.0, MF_STRING, id, label.as_ptr()) != 0 }
+    };
+    let separator = || unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, std::ptr::null()) != 0 };
+    if !append(1, "复制图片")
+        || !append(2, "保存 PNG…")
+        || !append(3, "复制并关闭")
+        || !separator()
+        || !append(4, if locked { "解除锁定" } else { "锁定贴图" })
+        || !append(5, if locked { "关闭贴图" } else { "关闭贴图\tEsc" })
+    {
+        return Err(CommandError::io("无法创建贴图菜单项目。"));
+    }
+    let selected = unsafe {
+        SetForegroundWindow(handle);
+        TrackPopupMenu(
+            menu.0,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+            position.x,
+            position.y,
+            0,
+            handle,
+            std::ptr::null(),
+        )
+    };
+    Ok(match selected {
+        1 => Some(PinMenuSelection::Action(PinMenuAction::CopyImage)),
+        2 => Some(PinMenuSelection::Action(PinMenuAction::SaveImage)),
+        3 => Some(PinMenuSelection::Action(PinMenuAction::CopyAndClose)),
+        4 => Some(PinMenuSelection::ToggleLock),
+        5 => Some(PinMenuSelection::Action(PinMenuAction::Close)),
+        _ => None,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn pin_menu(
+    window: WebviewWindow,
+    request: PinMenuRequest,
+) -> Result<PinMenuResult, CommandError> {
+    let app = window.app_handle();
+    let label = window.label().to_string();
+    crate::capture::with_main(app, move |app| {
+        let tools = ImageTools::get(app)?;
+        let unavailable = || CommandError::denied("当前窗口未绑定有效贴图。");
+        let locked = tools
+            .pins()?
+            .entries
+            .get(&label)
+            .ok_or_else(unavailable)?
+            .snapshot
+            .locked;
+        let window = app
+            .get_webview_window(&label)
+            .ok_or_else(|| CommandError::denied("此贴图已关闭。"))?;
+        let selected = show_menu(&window, request.near_cursor, locked)?;
+        let mut pins = tools.pins()?;
+        let snapshot = &mut pins.entries.get_mut(&label).ok_or_else(unavailable)?.snapshot;
+        let action = match selected {
+            Some(PinMenuSelection::ToggleLock) => {
+                if snapshot.locked == locked {
+                    snapshot.locked = !locked;
+                    snapshot.revision += 1;
+                }
+                None
+            }
+            Some(PinMenuSelection::Action(action)) => Some(action),
+            None => None,
+        };
+        Ok(PinMenuResult {
+            action,
+            revision: snapshot.revision,
+            locked: snapshot.locked,
+        })
+    })
+    .await
 }
 
 #[derive(Serialize)]

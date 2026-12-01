@@ -297,7 +297,13 @@ async function saveButton(event: MouseEvent) {
 <template>
   <section class="toolbox-paper shortcut-settings" aria-labelledby="shortcut-heading">
     <h2 id="shortcut-heading">快捷键</h2>
-    <p class="toolbox-muted">按下想用的按键或组合键，可直接使用 F8。保存前不会改变原绑定。</p>
+    <p class="toolbox-muted">
+      先点对应行的「录入」，按键后点「保存绑定」。单按 F8
+      只是录入示例，不是默认绑定。数字请用主键区上排。
+    </p>
+    <p v-if="desktop" class="toolbox-muted">
+      保存后请保持应用运行。点窗口 × 会收进通知区，快捷键仍可用。
+    </p>
     <p v-if="!desktop" class="toolbox-muted">网页预览不能监听或保存系统快捷键。</p>
     <p v-else-if="clickerRunning" class="toolbox-muted">先停止连点，再录入新的快捷键。</p>
     <p v-else-if="pending === 'load'" class="toolbox-muted" role="status">正在读取绑定…</p>
@@ -313,10 +319,10 @@ async function saveButton(event: MouseEvent) {
       <div class="shortcut-controls">
         <kbd>{{ snapshot ? bindingOf(action.id)?.chord || '未绑定' : '—' }}</kbd>
         <span
-          v-if="bindingOf(action.id)?.chord && !bindingOf(action.id)?.registered"
-          class="toolbox-warning"
+          v-if="bindingOf(action.id)?.chord"
+          :class="bindingOf(action.id)?.registered ? 'toolbox-muted' : 'toolbox-warning'"
         >
-          未生效
+          {{ bindingOf(action.id)?.registered ? '已生效' : '未生效' }}
         </span>
         <button
           :id="`shortcut-${action.id}`"

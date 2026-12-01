@@ -12,8 +12,10 @@ const MAX_VERSIONS: usize = 1_024;
 const MAX_OPERATIONS: usize = 96;
 const MAX_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 
+pub(super) type Operations = Arc<[Arc<Operation>]>;
+
 struct Version {
-    operations: Arc<[Arc<Operation>]>,
+    operations: Operations,
     owners: HashSet<String>,
 }
 
@@ -22,31 +24,39 @@ struct Asset {
     rendered: Option<Arc<RgbaImage>>,
     versions: BTreeMap<u64, Version>,
     current: u64,
-    timeline: Vec<Arc<Operation>>,
+    timeline: Vec<Operations>,
     cursor: usize,
     history_bytes: usize,
 }
 
 pub(super) struct EditPlan {
     base: Arc<RgbaImage>,
-    timeline: Vec<Arc<Operation>>,
+    timeline: Vec<Operations>,
     cursor: usize,
     history_bytes: usize,
 }
 
 impl EditPlan {
     pub(super) fn render(&self) -> Result<Arc<RgbaImage>, CommandError> {
-        ImageVersion::render(&self.base, &self.timeline[..self.cursor])
+        let operations = self
+            .cursor
+            .checked_sub(1)
+            .map_or(&[][..], |index| self.timeline[index].as_ref());
+        ImageVersion::render(&self.base, operations)
     }
 }
 
 pub(super) struct ImageVersion {
     base: Arc<RgbaImage>,
     rendered: Option<Arc<RgbaImage>>,
-    operations: Arc<[Arc<Operation>]>,
+    operations: Operations,
 }
 
 impl ImageVersion {
+    pub(super) fn into_operations(self) -> Operations {
+        self.operations
+    }
+
     fn render(
         base: &Arc<RgbaImage>,
         operations: &[Arc<Operation>],
@@ -63,6 +73,15 @@ impl ImageVersion {
             Some(rendered) => Ok(rendered),
             None => Self::render(&self.base, &self.operations),
         }
+    }
+
+    pub(super) fn load_without(self, index: usize) -> Result<Arc<RgbaImage>, CommandError> {
+        if index >= self.operations.len() {
+            return Err(CommandError::invalid("要隐藏的标注不存在。"));
+        }
+        let mut operations = self.operations.to_vec();
+        operations.remove(index);
+        Self::render(&self.base, &operations)
     }
 }
 
@@ -276,9 +295,16 @@ impl Assets {
         let mut timeline = asset.timeline.clone();
         let mut cursor = asset.cursor;
         let mut history_bytes = asset.history_bytes;
+        let replaced = match &change {
+            EditChange::Replace { index, .. } => Some(*index),
+            _ => None,
+        };
         match change {
-            EditChange::Apply { operation } => {
-                if cursor >= MAX_OPERATIONS {
+            EditChange::Apply { operation } | EditChange::Replace { operation, .. } => {
+                let mut operations = cursor
+                    .checked_sub(1)
+                    .map_or_else(Vec::new, |index| timeline[index].to_vec());
+                if replaced.is_none() && operations.len() >= MAX_OPERATIONS {
                     return Err(CommandError::limit("当前图片的标注数量已到上限。"));
                 }
                 operation.validate(&asset.base)?;
@@ -286,8 +312,17 @@ impl Assets {
                 if history_bytes > MAX_HISTORY_BYTES {
                     return Err(CommandError::limit("图片的标注历史缓存已满。"));
                 }
+                let operation = Arc::new(operation);
+                if let Some(index) = replaced {
+                    let existing = operations
+                        .get_mut(index)
+                        .ok_or_else(|| CommandError::invalid("要修改的标注不存在。"))?;
+                    *existing = operation;
+                } else {
+                    operations.push(operation);
+                }
                 timeline.truncate(cursor);
-                timeline.push(Arc::new(operation));
+                timeline.push(Arc::from(operations));
                 cursor += 1;
             }
             EditChange::Undo if cursor > 0 => cursor -= 1,
@@ -337,7 +372,10 @@ impl Assets {
         asset.versions.insert(
             revision,
             Version {
-                operations: Arc::from(&plan.timeline[..plan.cursor]),
+                operations: plan
+                    .cursor
+                    .checked_sub(1)
+                    .map_or_else(Arc::default, |index| Arc::clone(&plan.timeline[index])),
                 owners: HashSet::from([owner.to_string()]),
             },
         );

@@ -1,7 +1,7 @@
 <script setup vapor lang="ts">
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import type { Capabilities, CaptureSnapshot, ImageRef, Point, Rect } from '../toolbox/toolboxApi'
-import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   activeCapture,
   readCaptureUrl,
@@ -9,21 +9,18 @@ import {
   toolboxListen,
   toolboxRequest,
 } from '../toolbox/toolboxApi'
-import { clamp, clientToScreen, positionToolbar, rectBetween, screenToClient } from './geometry'
+import { clamp, clientToScreen, rectBetween, screenToClient } from './geometry'
 import ImageEditor from './ImageEditor.vue'
 import { usePngPreview } from './usePngPreview'
 
-type Handle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
-
 interface SelectionDrag {
   pointerId: number
-  mode: 'new' | 'move' | Handle
   start: Point
-  previous: Rect | null
+  point: Point
+  sizeOffset: Point
 }
 
 const props = defineProps<{ sessionId: string; monitorId: string }>()
-const handles: Handle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 const previewRetryDelays = [120, 240, 480, 800, 1_200]
 const snapshot = shallowRef<CaptureSnapshot | null>(null)
 const capabilities = shallowRef<Capabilities | null>(null)
@@ -31,11 +28,10 @@ const selection = shallowRef<Rect | null>(null)
 const editedImage = shallowRef<ImageRef | null>(null)
 const drag = shallowRef<SelectionDrag | null>(null)
 const { url: preview, replace: replacePreview } = usePngPreview()
-const pending = ref<'confirm' | 'finish' | 'cancel' | null>(null)
+const submitting = ref(false)
+const pending = ref<'finish' | 'cancel' | 'cancel-selection' | null>(null)
 const error = ref('')
 const viewport = shallowRef({ width: window.innerWidth, height: window.innerHeight })
-const confirmToolbar = useTemplateRef<HTMLElement>('confirm-toolbar')
-const confirmSize = shallowRef({ width: 200, height: 45 })
 const monitor = computed(() =>
   snapshot.value?.monitors.find((display) => display.monitorId === props.monitorId),
 )
@@ -63,11 +59,6 @@ const workArea = computed(() =>
     ? screenToClient(monitor.value.workAreaPx, monitor.value.boundsPx, viewport.value)
     : null,
 )
-const toolbarStyle = computed(() => {
-  if (!displayRect.value || !workArea.value) return undefined
-  const position = positionToolbar(displayRect.value, workArea.value, confirmSize.value)
-  return { left: `${position.x}px`, top: `${position.y}px` }
-})
 const selectionStyle = computed(() => {
   const rect = displayRect.value
   if (!rect) return undefined
@@ -78,13 +69,15 @@ const selectionStyle = computed(() => {
     height: `${rect.height}px`,
   }
 })
-const canConfirm = computed(
-  () =>
-    canSelect.value &&
-    Boolean(selection.value?.width && selection.value.height) &&
-    !pending.value &&
-    !drag.value,
-)
+const status = computed(() => {
+  if (error.value) return error.value
+  if (pending.value === 'cancel-selection') return '正在关闭截图…'
+  if (canSelect.value) return submitting.value ? '正在生成截图…' : ''
+  if (snapshot.value?.state === 'editing') return ''
+  return snapshot.value?.state === 'finished' || snapshot.value?.state === 'cancelled'
+    ? '正在关闭截图…'
+    : '正在准备桌面选区…'
+})
 
 let mounted = false
 let unlisten: UnlistenFn | undefined
@@ -154,21 +147,6 @@ watch(
   },
 )
 
-watch(
-  confirmToolbar,
-  (element, _previous, cleanup) => {
-    if (!element) return
-    const size = () => {
-      confirmSize.value = { width: element.offsetWidth, height: element.offsetHeight }
-    }
-    size()
-    const observer = new ResizeObserver(size)
-    observer.observe(element)
-    cleanup(() => observer.disconnect())
-  },
-  { flush: 'post' },
-)
-
 function screenPoint(event: PointerEvent) {
   if (!monitor.value) return null
   return clientToScreen(
@@ -178,15 +156,29 @@ function screenPoint(event: PointerEvent) {
   )
 }
 
+function adjustedEdge(start: number, point: number, offset: number, min: number, max: number) {
+  const direction = Math.sign(point - start)
+  if (!direction) return start
+  const limit = direction > 0 ? max - start : start - min
+  return start + direction * clamp(Math.abs(point - start) + offset, 1, limit)
+}
+
+function dragRectangle(current: SelectionDrag, bounds: Rect) {
+  const { start, point, sizeOffset } = current
+  return rectBetween(start, {
+    x: adjustedEdge(start.x, point.x, sizeOffset.x, bounds.x, bounds.x + bounds.width),
+    y: adjustedEdge(start.y, point.y, sizeOffset.y, bounds.y, bounds.y + bounds.height),
+  })
+}
+
 function beginDrag(event: PointerEvent) {
-  if (!canSelect.value || pending.value || drag.value || event.button !== 0) return
+  if (!canSelect.value || submitting.value || pending.value || drag.value || event.button !== 0)
+    return
   const start = screenPoint(event)
   if (!start) return
-  const target = event.target instanceof HTMLElement ? event.target : null
-  const handle = target?.dataset.handle as Handle | undefined
-  const mode = handle ?? (target?.closest('.selection-box') ? 'move' : 'new')
-  drag.value = { pointerId: event.pointerId, mode, start, previous: selection.value }
-  if (mode === 'new') selection.value = rectBetween(start, start)
+  error.value = ''
+  drag.value = { pointerId: event.pointerId, start, point: start, sizeOffset: { x: 0, y: 0 } }
+  selection.value = rectBetween(start, start)
   const surface = event.currentTarget as HTMLElement
   surface.setPointerCapture(event.pointerId)
   event.preventDefault()
@@ -194,63 +186,65 @@ function beginDrag(event: PointerEvent) {
 
 function updateDrag(event: PointerEvent) {
   const current = drag.value
-  const host = monitor.value?.boundsPx
-  if (!current || current.pointerId !== event.pointerId || !host) return
+  const bounds = monitor.value?.boundsPx
+  if (!current || current.pointerId !== event.pointerId || !bounds) return
   const point = screenPoint(event)
   if (!point) return
-  const base = current.previous
-  if (!base || current.mode === 'new') {
-    selection.value = rectBetween(current.start, point)
-    return
+  const next = { ...current, point }
+  drag.value = next
+  selection.value = dragRectangle(next, bounds)
+}
+
+function resizeDrag(event: WheelEvent) {
+  const current = drag.value
+  const bounds = monitor.value?.boundsPx
+  const rectangle = selection.value
+  const { deltaMode, deltaX, deltaY, ctrlKey, shiftKey } = event
+  if (!current || !bounds || !rectangle?.width || !rectangle.height) return
+  if (ctrlKey || shiftKey || Math.abs(deltaY) <= Math.abs(deltaX)) return
+  event.preventDefault()
+
+  const base = rectBetween(current.start, current.point)
+  const step =
+    deltaMode === WheelEvent.DOM_DELTA_PIXEL ? clamp(Math.round(Math.abs(deltaY) / 3), 1, 16) : 16
+  const change = -Math.sign(deltaY) * step
+  const next = {
+    ...current,
+    sizeOffset: {
+      x: rectangle.width - base.width + change,
+      y: rectangle.height - base.height + change,
+    },
   }
-  const changeX = point.x - current.start.x
-  const changeY = point.y - current.start.y
-  if (current.mode === 'move') {
-    selection.value = {
-      ...base,
-      x: clamp(base.x + changeX, host.x, host.x + host.width - base.width),
-      y: clamp(base.y + changeY, host.y, host.y + host.height - base.height),
-    }
-    return
+  const resized = dragRectangle(next, bounds)
+  drag.value = {
+    ...next,
+    sizeOffset: { x: resized.width - base.width, y: resized.height - base.height },
   }
-  const right = base.x + base.width
-  const bottom = base.y + base.height
-  const leftEdge = current.mode.includes('w') ? clamp(base.x + changeX, host.x, right - 1) : base.x
-  const topEdge = current.mode.includes('n') ? clamp(base.y + changeY, host.y, bottom - 1) : base.y
-  const rightEdge = current.mode.includes('e')
-    ? clamp(right + changeX, base.x + 1, host.x + host.width)
-    : right
-  const bottomEdge = current.mode.includes('s')
-    ? clamp(bottom + changeY, base.y + 1, host.y + host.height)
-    : bottom
-  selection.value = {
-    x: leftEdge,
-    y: topEdge,
-    width: rightEdge - leftEdge,
-    height: bottomEdge - topEdge,
-  }
+  selection.value = resized
 }
 
 function endDrag(event: PointerEvent) {
   if (drag.value?.pointerId !== event.pointerId) return
   updateDrag(event)
   drag.value = null
-  if (!selection.value?.width || !selection.value.height) selection.value = null
-}
-
-function discardDrag() {
-  if (drag.value) {
-    selection.value = drag.value.previous
-    drag.value = null
-  }
-}
-
-async function confirm() {
-  const current = snapshot.value
   const rectangle = selection.value
-  if (!canConfirm.value || !current || !rectangle) return
-  pending.value = 'confirm'
-  error.value = ''
+  if (!rectangle?.width || !rectangle.height) {
+    selection.value = null
+    return
+  }
+  void submitSelection(rectangle)
+}
+
+function discardDrag(event?: PointerEvent) {
+  if (!drag.value || (event && drag.value.pointerId !== event.pointerId)) return
+  drag.value = null
+  selection.value = null
+}
+
+async function submitSelection(rectangle: Rect) {
+  const current = snapshot.value
+  if (!canSelect.value || !current || submitting.value || pending.value) return
+  submitting.value = true
   try {
     const updated = await toolboxRequest<CaptureSnapshot>('capture_update', {
       sessionId: props.sessionId,
@@ -259,8 +253,8 @@ async function confirm() {
       selection: rectangle,
     })
     accept(updated)
-    if (!mounted || snapshot.value?.state !== 'selecting') return
-    if (snapshot.value.revision !== updated.revision) throw new Error('选区已更新，请重新确认。')
+    if (!mounted || pending.value || snapshot.value?.state !== 'selecting') return
+    if (snapshot.value.revision !== updated.revision) throw new Error('选区已变化，请重新框选。')
     accept(
       await toolboxRequest<CaptureSnapshot>('capture_commit', {
         sessionId: props.sessionId,
@@ -268,10 +262,13 @@ async function confirm() {
       }),
     )
   } catch (failure) {
-    if (mounted) error.value = toolboxError(failure, '无法确认选区，请重新框选。')
-    await getSnapshot().catch(() => undefined)
+    if (mounted && !pending.value && snapshot.value?.state === 'selecting') {
+      selection.value = null
+      error.value = toolboxError(failure, '无法生成截图，请重新框选。')
+      await getSnapshot().catch(() => undefined)
+    }
   } finally {
-    if (mounted) pending.value = null
+    if (mounted) submitting.value = false
   }
 }
 
@@ -298,7 +295,8 @@ async function finish(image: ImageRef) {
 
 async function cancel() {
   if (pending.value || (snapshot.value && !activeCapture(snapshot.value))) return
-  pending.value = 'cancel'
+  pending.value = snapshot.value?.state === 'editing' ? 'cancel' : 'cancel-selection'
+  discardDrag()
   error.value = ''
   try {
     accept(await toolboxRequest<CaptureSnapshot>('capture_cancel', { sessionId: props.sessionId }))
@@ -328,18 +326,9 @@ function resize() {
 }
 
 function handleKey(event: KeyboardEvent) {
-  if (snapshot.value?.state === 'editing' && onThisScreen.value) return
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    void cancel()
-  } else if (
-    event.key === 'Enter' &&
-    canConfirm.value &&
-    !(event.target instanceof HTMLButtonElement)
-  ) {
-    event.preventDefault()
-    void confirm()
-  }
+  if (event.key !== 'Escape' || (snapshot.value?.state === 'editing' && onThisScreen.value)) return
+  event.preventDefault()
+  void cancel()
 }
 
 onMounted(() => {
@@ -373,43 +362,27 @@ onUnmounted(() => {
       @pointerup="endDrag"
       @pointercancel="discardDrag"
       @lostpointercapture="discardDrag"
+      @wheel="resizeDrag"
     >
       <div v-if="selection && displayRect" class="selection-box" :style="selectionStyle">
         <span class="selection-dimensions" :class="{ 'inside-box': displayRect.y < 27 }">
           {{ selection.width }} × {{ selection.height }}
         </span>
-        <span
-          v-for="handle in handles"
-          :key="handle"
-          class="selection-handle"
-          :data-handle="handle"
-          aria-hidden="true"
-        />
       </div>
-      <span v-else class="capture-instructions">拖动鼠标框选 · Esc 取消</span>
-    </div>
-
-    <div
-      v-if="canSelect && selection?.width && selection.height && !drag"
-      ref="confirm-toolbar"
-      class="confirm-toolbar"
-      :style="toolbarStyle"
-    >
-      <button type="button" class="toolbox-button" :disabled="Boolean(pending)" @click="cancel">
-        取消
-      </button>
-      <button
-        type="button"
-        class="toolbox-button is-primary"
-        :disabled="!canConfirm"
-        @click="confirm"
-      >
-        {{ pending === 'confirm' ? '正在确认…' : '确认选区' }}
-      </button>
+      <span v-else class="capture-instructions">
+        拖动框选 · 按住左键，上滚放大、下滚缩小 · 松手后编辑 · Esc 取消
+      </span>
     </div>
 
     <ImageEditor
-      v-if="snapshot?.state === 'editing' && editedImage && displayRect && workArea && onThisScreen"
+      v-if="
+        snapshot?.state === 'editing' &&
+        pending !== 'cancel-selection' &&
+        editedImage &&
+        displayRect &&
+        workArea &&
+        onThisScreen
+      "
       :image="editedImage"
       :anchor="displayRect"
       :work-area="workArea"
@@ -426,17 +399,8 @@ onUnmounted(() => {
       @close="cancel"
     />
 
-    <div
-      v-if="error || (!canSelect && snapshot?.state !== 'editing')"
-      class="capture-toast"
-      role="status"
-    >
-      <span>{{
-        error ||
-        (snapshot?.state === 'finished' || snapshot?.state === 'cancelled'
-          ? '正在关闭截图…'
-          : '正在准备桌面选区…')
-      }}</span>
+    <div v-if="status" class="capture-toast" role="status">
+      <span>{{ status }}</span>
       <button
         v-if="error && (!snapshot || activeCapture(snapshot))"
         type="button"
@@ -486,7 +450,7 @@ onUnmounted(() => {
   position: absolute;
   border: 2px solid var(--selection);
   box-shadow: 0 0 0 200vmax #19142d8a;
-  cursor: move;
+  pointer-events: none;
 }
 
 .selection-dimensions {
@@ -505,47 +469,6 @@ onUnmounted(() => {
 .selection-dimensions.inside-box {
   top: 3px;
   bottom: auto;
-}
-
-.selection-handle {
-  position: absolute;
-  width: 11px;
-  height: 11px;
-  border: 1px solid var(--selection);
-  border-radius: 50%;
-  background: #fff;
-  transform: translate(-50%, -50%);
-}
-
-.selection-handle[data-handle*='n'] {
-  top: 0;
-}
-.selection-handle[data-handle*='s'] {
-  top: 100%;
-}
-.selection-handle[data-handle*='w'] {
-  left: 0;
-}
-.selection-handle[data-handle*='e'] {
-  left: 100%;
-}
-.selection-handle[data-handle='n'],
-.selection-handle[data-handle='s'] {
-  left: 50%;
-  cursor: ns-resize;
-}
-.selection-handle[data-handle='w'],
-.selection-handle[data-handle='e'] {
-  top: 50%;
-  cursor: ew-resize;
-}
-.selection-handle[data-handle='nw'],
-.selection-handle[data-handle='se'] {
-  cursor: nwse-resize;
-}
-.selection-handle[data-handle='ne'],
-.selection-handle[data-handle='sw'] {
-  cursor: nesw-resize;
 }
 
 .capture-instructions,
@@ -570,16 +493,5 @@ onUnmounted(() => {
 
 .capture-instructions {
   pointer-events: none;
-}
-
-.confirm-toolbar {
-  position: absolute;
-  display: flex;
-  gap: 6px;
-  padding: 5px;
-  border: 1px solid var(--paper-edge);
-  border-radius: 9px;
-  background: var(--paper-bright);
-  box-shadow: 0 3px 12px #25142d4d;
 }
 </style>

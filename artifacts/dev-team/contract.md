@@ -6,7 +6,7 @@
 
 - 主窗左侧为狐兔 Logo、时区时钟、鼠标连点、截图录屏、贴图与拼图、翻译，设置固定在底部。右侧随页切换；截图录屏下分「截图标注／长截图／录屏／历史」。最近截图在画布下用胶片缩略图呈现，无记录时显示空态，不把设计图里的风景当用户截图。
 - 奶白纸面 `#FFF9F3`、淡粉纸边 `#EEDCDE`、淡紫书签 `#EEDAF6`、墨紫文字 `#3F3047`、深紫主按钮 `#7544A6`，月光蓝留给选框与冷色点缀。云纹只在左侧留白，中文用系统界面字体。画布、书签与浮动工具条还原 B 稿，不把整张稿当界面背景。
-- 主窗缩窄时折叠图标侧栏、胶片横滚、次要标注移进「更多」。现有 `388×460` 逻辑像素下仍可访问设置、复制、保存和取消；普通调窗不切换小钟模式。原生截图工具条贴选区下边，触及边缘时翻到上侧并限制在宿主显示器工作区。
+- 主窗缩窄时折叠图标侧栏、胶片横滚，标注工具与样式换行，不隐藏文字和马赛克。现有 `388×460` 逻辑像素下仍可访问设置、复制、保存和取消；普通调窗不切换小钟模式。原生截图工具条贴选区下边，触及边缘时翻到上侧并限制在宿主显示器工作区。
 - 保持 Tauri 2、Vite+、`createVaporApp` 与逐文件 `<script setup vapor lang="ts">`，按功能拆组件和组合式函数。保留 `com.pctimer.desktop`、`main`、安装升级标识、`pc-timer.home-zone`、`pc-timer.compact` 及既有 `auto-clicker.json`。新导航不接管小钟的透明、覆盖或展开逻辑，也不重置现有时区与连点设置。
 - 连点状态订阅由主窗应用生命周期持有，不因切页停止；继续支持左／中／右键、间隔和托盘停止。只有显式展开或从托盘打开主窗设置才恢复主窗；录键、截图遮罩和系统对话框不触发自动展开。
 
@@ -36,11 +36,11 @@
 | `pin_create` / `pin_close`          | `{ source: { kind: 'image', image } } → { pinId, revision }` / `{ pinId } → { closed }`。首批静态贴图可独立置顶、移动、关闭，不置顶主窗。                                                        |
 | `ocr_start`                         | `{ image, region, language } → JobSnapshot`；`region` 缺省为整图。完成结果为 `{ blocks: [{ id, text, words: [{ id, text, rect }] }] }`。`text_copy { text } → { status }` 只写入明确选择的文字。 |
 
-`CaptureSnapshot` 含 `sessionId`、`revision`、`state`、`topologyEpoch`、`monitors`、`selection`、`image` 和 `error`；未确认选区时 `image` 为空。Rust 创建遮罩时注入 `sessionId` 和 `monitorId`，再校验窗口绑定，不信任 URL 中的 ID。矩形用 `{ x, y, width, height }`，左上包含、右下不包含；桌面坐标使用允许为负的全局物理像素。每屏提供 `monitorId`、`boundsPx`、`workAreaPx`、`scaleFactor` 与实际预览尺寸，在本屏映射坐标，不用单一 DPR。OCR 和标注矩形以成图左上角为原点。
+`CaptureSnapshot` 含 `sessionId`、`revision`、`state`、`topologyEpoch`、`monitors`、`selection`、`image` 和 `error`；生成选区图像前 `image` 为空。Rust 创建遮罩时注入 `sessionId` 和 `monitorId`，再校验窗口绑定，不信任 URL 中的 ID。矩形用 `{ x, y, width, height }`，左上包含、右下不包含；桌面坐标使用允许为负的全局物理像素。每屏提供 `monitorId`、`boundsPx`、`workAreaPx`、`scaleFactor` 与实际预览尺寸，在本屏映射坐标，不用单一 DPR。OCR 和标注矩形以成图左上角为原点。
 
-一次只允许一个交互选区。Rust 暂停小钟位置跟踪并记录可见性，以独立遮罩展示冻结画面；不复用 `main`，不调用 `set_compact_mode(null)` 取图。确认选区后仍可在遮罩就地编辑、识字和输出，紧凑状态下用全局键不弹主窗。完成时先转交成图引用，再关闭遮罩；已展开的工作区通过 `capture_get` 和定向事件取回成图。取消、关闭、显示拓扑变化和取图异常都释放遮罩并恢复原窗口模式，不持久化临时状态，不强制聚焦。迟到的提交或事件不能重新打开会话。自有窗口暂时排除及受保护内容按系统能力处理，不依赖截图排除标志作保证，也不绕过保护。选区外暗化不进入成图，跨屏空隙可为透明。
+一次只允许一个交互选区。Rust 暂停小钟位置跟踪并记录可见性，以独立遮罩展示冻结画面；不复用 `main`，不调用 `set_compact_mode(null)` 取图。区域框选松手时直接更新并提交有效选区，就地编辑、识字和输出，不再要求二次确认；单击不提交，按 `Esc` 可取消。紧凑状态下用全局键不弹主窗。完成时先转交成图引用，再关闭遮罩；已展开的工作区通过 `capture_get` 和定向事件取回成图。取消、关闭、显示拓扑变化和取图异常都释放遮罩并恢复原窗口模式，不持久化临时状态，不强制聚焦。迟到的提交或事件不能重新打开会话。自有窗口暂时排除及受保护内容按系统能力处理，不依赖截图排除标志作保证，也不绕过保护。选区外暗化不进入成图，跨屏空隙可为透明。
 
-`apply` 接受带 `kind` 的 `operation`，首批为 `rectangle { bounds, stroke }`、`arrow { start, end, stroke }`、`pen { points, stroke }`、`text { position, text, color, fontSizePx }`、`mosaic { bounds, blockSizePx }`。点用 `{ x, y }`，`stroke` 含 `color`、`widthPx`，颜色用 `#RRGGBBAA`。同一编辑链只允许针对当前修订写入，撤销、重做发布新修订，撤销后再 `apply` 清除重做分支；旧引用在持有期间仍可读。
+`apply` 接受带 `kind` 的 `operation`，包括 `rectangle { bounds, stroke }`、`arrow { start, end, stroke }`、`pen { points, stroke }`、`text { position, text, color, fontSizePx }`、`mosaic { bounds, blockSizePx }` 和 `mosaicBrush { points, widthPx, blockSizePx }`。点用 `{ x, y }`，`stroke` 含 `color`、`widthPx`，颜色用 `#RRGGBBAA`。每次马赛克涂抹作为一次编辑，笔刷宽度和块大小互不影响。同一编辑链只允许针对当前修订写入，撤销、重做发布新修订，撤销后再 `apply` 清除重做分支；旧引用在持有期间仍可读。
 
 工具条对同一个编辑版本执行「识字、贴到桌面、保存、复制图片」；后端写入 Windows PNG 图像剪贴板格式及 `CF_DIBV5` 兼容位图，不把文件路径当图片复制。标注预览、保存和贴图使用同一合成结果。复制、保存与贴图成功后可完成并退出编辑；取消保存保留当前编辑。保存经原生对话框确认路径，先写临时文件、校验后提交。取消在写入剪贴板或替换最终文件前有效，已成功的操作不撤回；失败不留下半成品。
 
@@ -91,7 +91,7 @@
 ### 首批联调补充
 
 - 遮罩入口 `/?window=capture&sessionId=…&monitorId=…`，显示器字段 `boundsPx`、`workAreaPx`、`previewWidthPx`、`previewHeightPx`；请求冻结预览时采用实际预览最长边（不超过 2560 像素）。取景坐标仍按 `boundsPx` 映射，不把预览分辨率当原始尺寸。`capture_begin` 可先返回 `preparing`；主窗用事件或 `capture_get` 取后续快照。
-- 贴图入口 `/?window=pin&pinId=…`，`pin_get { pinId } → { pinId, revision, image }` 校验贴图窗口绑定。只授予该角色开始自身窗口拖动的权限。最小化主窗不影响贴图；关闭主窗退出工具箱，同时停止连点并关闭贴图。主窗在 `capture_finish` 后可读、编辑和输出继承的成图链。
+- 贴图入口 `/?window=pin&pinId=…`，`pin_get { pinId } → { pinId, revision, image }` 校验贴图窗口绑定。只授予该角色开始自身窗口拖动的权限。最小化或收起主窗不影响贴图；关闭主窗停止当次连点，通知区可用时保留全局快捷键，完全退出时关闭贴图。主窗在 `capture_finish` 后可读、编辑和输出继承的成图链。
 - `image_read` 的 `variant` 为 `preview | thumbnail`，返回受限 PNG 二进制；WebView 用本地 `blob:` URL 显示，释放时注销。单张成图不得超过 2000 万像素，单边不得超过 16384 像素；`capabilities.limits` 通知上限。`ocrLanguages` 仅列实际可用的 `eng`、`chi_sim`、`eng+chi_sim`；`text_copy` 成功返回 `{ status: 'copied' }`。
 - `image_release { image } → { released: boolean }` 仅主窗可用。胶片淘汰已不显示、也不在编辑的成图后，主窗按 `assetId` 放弃整条编辑链；不影响已启动任务或贴图的独立持有。重复释放返回 `false`，不得移除其他窗口仍持有的素材。
 - 首批动作 ID 为 `captureRegion | toggleAutoClicker`。绑定项为 `{ actionId, chord, registered, warning }`，`recording` 为 `{ captureId, actionId }` 或 `null`；`shortcut_set` 返回与 `shortcuts_get` 一致的快照。截图可以 `chord: null` 解绑；连点保留一个全局启停键。

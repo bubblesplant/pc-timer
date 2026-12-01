@@ -1,16 +1,17 @@
 use std::borrow::Borrow;
 
 use image::{Pixel, Rgba, RgbaImage};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{CommandError, ImageRect, windows_io};
 
 const MAX_STROKE_WIDTH: u32 = 64;
+const MAX_MOSAIC_BRUSH_WIDTH: u32 = 128;
 const MAX_PEN_POINTS: usize = 4_096;
 const MAX_TEXT_CHARS: usize = 1_024;
 const MAX_RENDER_WORK: u64 = 160_000_000;
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub(super) struct Point {
     x: i32,
     y: i32,
@@ -29,7 +30,7 @@ impl Point {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Stroke {
     color: String,
@@ -45,7 +46,7 @@ impl Stroke {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -75,12 +76,18 @@ pub(super) enum Operation {
         bounds: ImageRect,
         block_size_px: u32,
     },
+    MosaicBrush {
+        points: Vec<Point>,
+        width_px: u32,
+        block_size_px: u32,
+    },
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub(super) enum EditChange {
     Apply { operation: Operation },
+    Replace { index: usize, operation: Operation },
     Undo,
     Redo,
 }
@@ -93,6 +100,7 @@ impl Operation {
                 Self::Pen { points, stroke } => {
                     points.len() * size_of::<Point>() + stroke.color.len()
                 }
+                Self::MosaicBrush { points, .. } => points.len() * size_of::<Point>(),
                 Self::Text { text, color, .. } => text.len() + color.len(),
                 Self::Mosaic { .. } => 0,
             }
@@ -141,9 +149,25 @@ impl Operation {
                 block_size_px,
             } => {
                 bounds.check(image)?;
-                if !(2..=128).contains(block_size_px) {
-                    return Err(CommandError::invalid("马赛克块必须在 2 到 128 像素之间。"));
+                check_mosaic_block_size(*block_size_px)?;
+            }
+            Self::MosaicBrush {
+                points,
+                width_px,
+                block_size_px,
+            } => {
+                if points.is_empty() || points.len() > MAX_PEN_POINTS {
+                    return Err(CommandError::limit("马赛克笔刷轨迹为空或超过 4096 点。"));
                 }
+                for point in points {
+                    point.validate(image)?;
+                }
+                if !(1..=MAX_MOSAIC_BRUSH_WIDTH).contains(width_px) {
+                    return Err(CommandError::invalid(
+                        "马赛克笔刷宽度必须在 1 到 128 像素之间。",
+                    ));
+                }
+                check_mosaic_block_size(*block_size_px)?;
             }
         }
         Ok(())
@@ -199,6 +223,11 @@ impl Operation {
                 u64::from(width) * u64::from(height)
             }
             Self::Mosaic { bounds, .. } => u64::from(bounds.width) * u64::from(bounds.height) * 2,
+            Self::MosaicBrush {
+                points,
+                width_px,
+                block_size_px,
+            } => mosaic_brush_work(image, points, *width_px, *block_size_px),
         }
     }
 
@@ -236,8 +265,13 @@ impl Operation {
             Self::Mosaic {
                 bounds,
                 block_size_px,
+            } => mosaic(image, *bounds, *block_size_px),
+            Self::MosaicBrush {
+                points,
+                width_px,
+                block_size_px,
             } => {
-                mosaic(image, *bounds, *block_size_px)?;
+                mosaic_brush(image, points, *width_px, *block_size_px);
                 Ok(())
             }
         }
@@ -325,6 +359,42 @@ fn text_extent(image: &RgbaImage, position: Point, text: &str, size: u32) -> (u3
     )
 }
 
+fn check_mosaic_block_size(size: u32) -> Result<(), CommandError> {
+    if !(2..=128).contains(&size) {
+        return Err(CommandError::invalid("马赛克块必须在 2 到 128 像素之间。"));
+    }
+    Ok(())
+}
+
+fn stroke_padding(radius: f64) -> (i32, i32) {
+    let outer = radius + 0.5;
+    (
+        outer.ceil() as i32,
+        (outer * std::f64::consts::SQRT_2).ceil() as i32,
+    )
+}
+
+fn stroke_bounds(image: &RgbaImage, points: &[Point], margin: i32) -> Option<(i32, i32, i32, i32)> {
+    let first = points.first()?;
+    let (left, top, right, bottom) =
+        points
+            .iter()
+            .fold((first.x, first.y, first.x, first.y), |bounds, point| {
+                (
+                    bounds.0.min(point.x),
+                    bounds.1.min(point.y),
+                    bounds.2.max(point.x),
+                    bounds.3.max(point.y),
+                )
+            });
+    Some((
+        (left - margin).max(0),
+        (top - margin).max(0),
+        (right + margin + 1).min(image.width() as i32),
+        (bottom + margin + 1).min(image.height() as i32),
+    ))
+}
+
 struct Mask {
     left: i32,
     top: i32,
@@ -334,6 +404,26 @@ struct Mask {
 }
 
 impl Mask {
+    fn stroke(image: &RgbaImage, points: &[Point], width: u32) -> Option<Self> {
+        let radius = f64::from(width) / 2.0;
+        let (margin, band) = stroke_padding(radius);
+        let (left, top, right, bottom) = stroke_bounds(image, points, margin)?;
+        let mut mask = Self {
+            left,
+            top,
+            right,
+            bottom,
+            coverage: vec![0; (right - left) as usize * (bottom - top) as usize],
+        };
+        if let [point] = points {
+            mask.line(*point, *point, radius, margin, band);
+        }
+        for pair in points.windows(2) {
+            mask.line(pair[0], pair[1], radius, margin, band);
+        }
+        Some(mask)
+    }
+
     fn width(&self) -> usize {
         (self.right - self.left) as usize
     }
@@ -343,7 +433,7 @@ impl Mask {
         self.coverage[index] = self.coverage[index].max(alpha);
     }
 
-    fn line(&mut self, start: Point, end: Point, radius: f64) {
+    fn line(&mut self, start: Point, end: Point, radius: f64, margin: i32, band: i32) {
         let horizontal = start.x.abs_diff(end.x) >= start.y.abs_diff(end.y);
         let (
             start_major,
@@ -380,8 +470,6 @@ impl Mask {
         let delta_major = f64::from(end_major - start_major);
         let delta_minor = f64::from(end_minor - start_minor);
         let length_squared = delta_major * delta_major + delta_minor * delta_minor;
-        let margin = (radius + 0.5).ceil() as i32;
-        let band = ((radius + 0.5) * std::f64::consts::SQRT_2).ceil() as i32;
         for major in min_major.max(start_major.min(end_major) - margin)
             ..max_major.min(start_major.max(end_major) + margin + 1)
         {
@@ -422,46 +510,18 @@ fn paint_stroke(
     if fill[3] == 0 {
         return Ok(());
     }
-    let Some(first) = points.first() else {
+    let Some(mask) = Mask::stroke(image, points, stroke.width_px) else {
         return Ok(());
     };
-    let (left, top, right, bottom) =
-        points
-            .iter()
-            .fold((first.x, first.y, first.x, first.y), |bounds, point| {
-                (
-                    bounds.0.min(point.x),
-                    bounds.1.min(point.y),
-                    bounds.2.max(point.x),
-                    bounds.3.max(point.y),
-                )
-            });
-    let radius = f64::from(stroke.width_px) / 2.0;
-    let margin = (radius + 0.5).ceil() as i32;
-    let left = (left - margin).max(0);
-    let top = (top - margin).max(0);
-    let right = (right + margin + 1).min(image.width() as i32);
-    let bottom = (bottom + margin + 1).min(image.height() as i32);
-    let mut mask = Mask {
-        left,
-        top,
-        right,
-        bottom,
-        coverage: vec![0; (right - left) as usize * (bottom - top) as usize],
-    };
-    if points.len() == 1 {
-        mask.line(*first, *first, radius);
-    }
-    for pair in points.windows(2) {
-        mask.line(pair[0], pair[1], radius);
-    }
+    let left = mask.left as u32;
+    let top = mask.top as u32;
     let width = mask.width() as u32;
     for (index, alpha) in mask.coverage.into_iter().enumerate() {
         if alpha != 0 {
             paint_pixel(
                 image,
-                left as u32 + index as u32 % width,
-                top as u32 + index as u32 / width,
+                left + index as u32 % width,
+                top + index as u32 / width,
                 fill,
                 alpha,
             );
@@ -483,28 +543,7 @@ fn mosaic(image: &mut RgbaImage, bounds: ImageRect, size: u32) -> Result<(), Com
         for column in (left..right).step_by(size as usize) {
             let block_right = (column + size).min(right);
             let block_bottom = (row + size).min(bottom);
-            let mut channels = [0_u64; 4];
-            for pixel_row in row..block_bottom {
-                for pixel_column in column..block_right {
-                    let pixel = image.get_pixel(pixel_column, pixel_row);
-                    let alpha = u64::from(pixel[3]);
-                    for channel in 0..3 {
-                        channels[channel] += u64::from(pixel[channel]) * alpha;
-                    }
-                    channels[3] += alpha;
-                }
-            }
-            let area = u64::from(block_right - column) * u64::from(block_bottom - row);
-            let mean = if channels[3] == 0 {
-                Rgba([0; 4])
-            } else {
-                Rgba([
-                    (channels[0] / channels[3]) as u8,
-                    (channels[1] / channels[3]) as u8,
-                    (channels[2] / channels[3]) as u8,
-                    (channels[3] / area) as u8,
-                ])
-            };
+            let mean = block_color(image, column, row, block_right, block_bottom);
             for pixel_row in row..block_bottom {
                 for pixel_column in column..block_right {
                     image.put_pixel(pixel_column, pixel_row, mean);
@@ -513,6 +552,93 @@ fn mosaic(image: &mut RgbaImage, bounds: ImageRect, size: u32) -> Result<(), Com
         }
     }
     Ok(())
+}
+
+fn block_color(image: &RgbaImage, left: u32, top: u32, right: u32, bottom: u32) -> Rgba<u8> {
+    let mut channels = [0_u64; 4];
+    for row in top..bottom {
+        for column in left..right {
+            let pixel = image.get_pixel(column, row);
+            let alpha = u64::from(pixel[3]);
+            for channel in 0..3 {
+                channels[channel] += u64::from(pixel[channel]) * alpha;
+            }
+            channels[3] += alpha;
+        }
+    }
+    let area = u64::from(right - left) * u64::from(bottom - top);
+    if channels[3] == 0 {
+        Rgba([0; 4])
+    } else {
+        Rgba([
+            (channels[0] / channels[3]) as u8,
+            (channels[1] / channels[3]) as u8,
+            (channels[2] / channels[3]) as u8,
+            (channels[3] / area) as u8,
+        ])
+    }
+}
+
+fn mosaic_brush_work(image: &RgbaImage, points: &[Point], width: u32, size: u32) -> u64 {
+    let (margin, band) = stroke_padding(f64::from(width) / 2.0);
+    let Some((left, top, right, bottom)) = stroke_bounds(image, points, margin) else {
+        return 0;
+    };
+    let mask_area = (right - left) as u64 * (bottom - top) as u64;
+    let aligned_span = |start: i32, end: i32, limit: u32| {
+        u64::from(((end as u32).div_ceil(size) * size).min(limit) - start as u32 / size * size)
+    };
+    let block_area =
+        aligned_span(left, right, image.width()) * aligned_span(top, bottom, image.height());
+    let padding = (margin * 2 + 1) as u64;
+    let band_width = (band * 2 + 1) as u64;
+    let samples = if points.len() == 1 {
+        padding * band_width
+    } else {
+        points
+            .windows(2)
+            .map(|pair| {
+                (u64::from(
+                    pair[0]
+                        .x
+                        .abs_diff(pair[1].x)
+                        .max(pair[0].y.abs_diff(pair[1].y)),
+                ) + padding)
+                    * band_width
+            })
+            .sum::<u64>()
+    };
+    samples + mask_area * 3 + block_area
+}
+
+fn mosaic_brush(image: &mut RgbaImage, points: &[Point], width: u32, size: u32) {
+    let Some(mask) = Mask::stroke(image, points, width) else {
+        return;
+    };
+    let left = mask.left as u32;
+    let top = mask.top as u32;
+    let right = mask.right as u32;
+    let bottom = mask.bottom as u32;
+    let mask_width = mask.width();
+    for row in (top / size * size..bottom).step_by(size as usize) {
+        let block_bottom = (row + size).min(image.height());
+        for column in (left / size * size..right).step_by(size as usize) {
+            let block_right = (column + size).min(image.width());
+            let mut mean = None;
+            for pixel_row in row.max(top)..block_bottom.min(bottom) {
+                let row_offset = (pixel_row - top) as usize * mask_width;
+                for pixel_column in column.max(left)..block_right.min(right) {
+                    if mask.coverage[row_offset + (pixel_column - left) as usize] == 0 {
+                        continue;
+                    }
+                    let fill = *mean.get_or_insert_with(|| {
+                        block_color(image, column, row, block_right, block_bottom)
+                    });
+                    image.put_pixel(pixel_column, pixel_row, fill);
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use tauri::{RunEvent, WindowEvent};
+use tauri::{Manager, RunEvent, WindowEvent};
 
 mod auto_clicker;
 mod capture;
@@ -43,10 +43,12 @@ fn main() {
             image_tools::image_read,
             image_tools::image_release,
             image_tools::image_edit,
+            image_tools::image_annotations,
             image_tools::image_output,
             image_tools::pin_create,
             image_tools::pin_get,
             image_tools::pin_close,
+            image_tools::pin_menu,
             image_tools::ocr_start,
             image_tools::text_copy,
             image_tools::job_get,
@@ -69,7 +71,16 @@ fn main() {
             }
             WindowEvent::CloseRequested { api, .. } if label == "main" => {
                 api.prevent_close();
-                app.exit(0);
+                if tray::is_registered(app)
+                    && app
+                        .get_webview_window("main")
+                        .is_some_and(|window| compact::hide_to_tray(&window).is_ok())
+                {
+                    shortcuts::stop_recording();
+                    let _ = auto_clicker::stop(app);
+                } else {
+                    app.exit(0);
+                }
             }
             WindowEvent::CloseRequested { .. } if label.starts_with("capture-") => {
                 capture::window_closed(app, &label);

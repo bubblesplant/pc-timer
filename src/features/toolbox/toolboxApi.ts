@@ -86,8 +86,12 @@ export type Annotation =
   | { kind: 'pen'; points: Point[]; stroke: Stroke }
   | { kind: 'text'; position: Point; text: string; color: string; fontSizePx: number }
   | { kind: 'mosaic'; bounds: Rect; blockSizePx: number }
+  | { kind: 'mosaicBrush'; points: Point[]; widthPx: number; blockSizePx: number }
 
-export type EditChange = { kind: 'apply'; operation: Annotation } | { kind: 'undo' | 'redo' }
+export type EditChange =
+  | { kind: 'apply'; operation: Annotation }
+  | { kind: 'replace'; index: number; operation: Annotation }
+  | { kind: 'undo' | 'redo' }
 
 export type ShortcutAction = 'captureRegion' | 'toggleAutoClicker'
 
@@ -145,8 +149,13 @@ async function pngObjectUrl(command: string, request: Record<string, unknown>) {
   return URL.createObjectURL(new Blob([buffer], { type: 'image/png' }))
 }
 
-export function readImageUrl(image: ImageRef, variant: 'preview' | 'thumbnail', maxEdgePx: number) {
-  return pngObjectUrl('image_read', { image, variant, maxEdgePx })
+export function readImageUrl(
+  image: ImageRef,
+  variant: 'preview' | 'thumbnail',
+  maxEdgePx: number,
+  omitAnnotation?: number,
+) {
+  return pngObjectUrl('image_read', { image, variant, maxEdgePx, omitAnnotation })
 }
 
 export function readCaptureUrl(sessionId: string, monitorId: string, maxEdgePx: number) {

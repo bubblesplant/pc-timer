@@ -15,6 +15,7 @@
     "allow-capabilities",
     "allow-image-read",
     "allow-image-edit",
+    "allow-image-annotations",
     "allow-image-output",
     "allow-pin-create",
     "allow-ocr-start",

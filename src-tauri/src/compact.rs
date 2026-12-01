@@ -40,6 +40,7 @@ pub(crate) struct CompactMode(Mutex<CompactState>);
 struct CompactState {
     saved: Option<WindowSnapshot>,
     suspension: Option<CaptureSuspension>,
+    tray_hidden: bool,
 }
 
 struct CaptureSuspension {
@@ -169,6 +170,22 @@ fn hide_clock(handle: HWND) -> Result<(), String> {
     )
 }
 
+pub(crate) fn hide_to_tray(window: &WebviewWindow) -> Result<(), String> {
+    let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
+    let state = window.state::<CompactMode>();
+    let mut state = state
+        .0
+        .lock()
+        .map_err(|_| "无法读取窗口状态。".to_owned())?;
+    window_result(window.hide(), "无法收起设置窗口")?;
+    hide_clock(handle)?;
+    if unsafe { IsWindowVisible(handle) } != 0 {
+        return Err("无法收起设置窗口。".to_owned());
+    }
+    state.tray_hidden = true;
+    Ok(())
+}
+
 pub(crate) fn suspend_for_capture(window: &WebviewWindow, session: u64) -> Result<(), String> {
     let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
     let state = window.state::<CompactMode>();
@@ -209,7 +226,7 @@ pub(crate) fn resume_after_capture(app: &AppHandle, session: u64) -> Result<(), 
     let Some(lease) = state.suspension.take() else {
         return Ok(());
     };
-    if !lease.restore_visibility {
+    if state.tray_hidden || !lease.restore_visibility {
         return Ok(());
     }
     let Some(window) = app.get_webview_window("main") else {
@@ -392,7 +409,7 @@ fn refresh_taskbar_clock(
     let Ok(mut state) = state.0.try_lock() else {
         return;
     };
-    if state.suspension.is_some() {
+    if state.tray_hidden || state.suspension.is_some() {
         return;
     }
     let Some(previous) = state
@@ -462,6 +479,10 @@ fn apply_compact_mode(
     if state.suspension.is_some() {
         return Err("请先完成或取消当前截图。".to_owned());
     }
+    if state.tray_hidden && placement.is_some() {
+        return Err("窗口已收进通知区，请先打开设置。".to_owned());
+    }
+    let tray_hidden = state.tray_hidden;
     let saved = &mut state.saved;
     if let Some((mode, clock)) = placement {
         if let Some(previous) = saved.as_mut() {
@@ -499,7 +520,9 @@ fn apply_compact_mode(
         return Ok(Some(appearance));
     } else if let Some(previous) = saved.as_ref() {
         if let Err(error) = show_normal(window, handle, &previous.normal) {
-            if let Some(clock) = previous.clock.filter(TaskbarClock::is_current) {
+            if tray_hidden {
+                let _ = hide_clock(handle);
+            } else if let Some(clock) = previous.clock.filter(TaskbarClock::is_current) {
                 show_clock(window, handle, &clock)
                     .map_err(|restore_error| format!("{error}；{restore_error}"))?;
             } else {
@@ -508,6 +531,16 @@ fn apply_compact_mode(
             return Err(error);
         }
         *saved = None;
+    }
+    if tray_hidden {
+        window_result(window.show(), "无法显示设置窗口")?;
+        if unsafe { IsWindowVisible(handle) } == 0 {
+            unsafe { ShowWindow(handle, SW_SHOWNA) };
+            if unsafe { IsWindowVisible(handle) } == 0 {
+                return Err("无法显示设置窗口。".to_owned());
+            }
+        }
+        state.tray_hidden = false;
     }
     drop(state);
     if window.is_minimized().unwrap_or(false) {

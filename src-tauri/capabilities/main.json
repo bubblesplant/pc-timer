@@ -17,6 +17,7 @@
     "allow-image-read",
     "allow-image-release",
     "allow-image-edit",
+    "allow-image-annotations",
     "allow-image-output",
     "allow-pin-create",
     "allow-pin-close",
