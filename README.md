@@ -70,7 +70,7 @@ pnpm tauri build --config src-tauri/tauri.ocr.conf.json
 - `*-portable.zip`：含离线识字的免安装包，完整解压后运行 `pc-timer.exe`，保留旁边的 `ocr/` 文件夹。
 - `*-portable.exe`：单文件免安装版，不含离线识字资源。
 
-每个版本只发布一次。已发布的同版本推送仍会打包，可在 Actions 的 **Artifacts** 下载，但不会覆盖 Release。已有带 `+build` 后缀的历史发布保留不变。
+发布构建使用 GitHub Actions 的 `windows-2022` 镜像，与离线识字脚本要求的 Visual Studio 2022 C++ 工具链保持一致。每个版本只发布一次。已发布的同版本推送仍会打包，可在 Actions 的 **Artifacts** 下载，但不会覆盖 Release。已有带 `+build` 后缀的历史发布保留不变。
 
 要发布新版本，先运行 `vp exec changeset` 记录改动，再运行 `vp run release:version`，更新 `CHANGELOG.md` 并同步前端、Tauri 和 Rust 版本。提交生成的变更并推送到 `main` 即可；不会向 npm 发布。
 
