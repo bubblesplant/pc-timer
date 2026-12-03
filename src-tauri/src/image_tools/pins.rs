@@ -42,7 +42,7 @@ pub(super) struct Pins {
 }
 
 impl ImageTools {
-    fn pins(&self) -> Result<std::sync::MutexGuard<'_, Pins>, CommandError> {
+    pub(super) fn pins(&self) -> Result<std::sync::MutexGuard<'_, Pins>, CommandError> {
         self.pins
             .lock()
             .map_err(|_| CommandError::unavailable("贴图暂不可用。"))
@@ -50,6 +50,10 @@ impl ImageTools {
 }
 
 impl Pins {
+    pub(super) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     fn reserve(&mut self, creator: &str, image: ImageRef) -> Result<PinSnapshot, CommandError> {
         if self.entries.len() >= MAX_PINS {
             return Err(CommandError::limit(
@@ -105,27 +109,50 @@ pub(crate) struct PinCreated {
     revision: u64,
 }
 
+fn pin_window_size(
+    image: PhysicalSize<u32>,
+    work_area: Option<PhysicalSize<u32>>,
+    scale_factor: f64,
+) -> PhysicalSize<u32> {
+    let area = work_area.unwrap_or(PhysicalSize::new(u32::MAX, u32::MAX));
+    let width_limit = area.width.max(1);
+    let height_limit = area.height.max(1);
+    let fit = (f64::from(width_limit) / f64::from(image.width))
+        .min(f64::from(height_limit) / f64::from(image.height))
+        .min(1.0);
+    let shadow = 2 * (PIN_SHADOW_INSET * scale_factor).round() as u32;
+    let padded_edge = |edge, limit| {
+        ((f64::from(edge) * fit).round().max(1.0) as u32)
+            .saturating_add(shadow)
+            .min(limit)
+    };
+    PhysicalSize::new(
+        padded_edge(image.width, width_limit),
+        padded_edge(image.height, height_limit),
+    )
+}
+
 fn show_pin(
     owner: &WebviewWindow,
     label: &str,
     snapshot: &PinSnapshot,
 ) -> Result<(), CommandError> {
     let app = owner.app_handle();
-    let monitor = owner.current_monitor().ok().flatten();
-    let (max_width, max_height) = monitor.as_ref().map_or((720.0, 540.0), |monitor| {
-        let work = monitor.work_area();
-        (
-            720.0_f64.min(f64::from(work.size.width) / monitor.scale_factor() * 0.7),
-            540.0_f64.min(f64::from(work.size.height) / monitor.scale_factor() * 0.7),
-        )
-    });
-    let image_width = f64::from(snapshot.image.width_px);
-    let image_height = f64::from(snapshot.image.height_px);
-    let image_scale = (max_width / image_width)
-        .min(max_height / image_height)
-        .min(1.0);
-    let width = (image_width * image_scale).max(112.0) + PIN_SHADOW_INSET * 2.0;
-    let height = (image_height * image_scale).max(72.0) + PIN_SHADOW_INSET * 2.0;
+    let monitor = owner
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| owner.primary_monitor().ok().flatten());
+    let area = monitor.as_ref().map(|monitor| monitor.work_area());
+    let scale_factor = monitor.as_ref().map_or_else(
+        || owner.scale_factor().unwrap_or(1.0),
+        |monitor| monitor.scale_factor(),
+    );
+    let size = pin_window_size(
+        PhysicalSize::new(snapshot.image.width_px, snapshot.image.height_px),
+        area.map(|area| area.size),
+        scale_factor,
+    );
     let url = format!("/?window=pin&pinId={}", snapshot.pin_id);
     let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
         .title("桌面贴图")
@@ -137,7 +164,10 @@ fn show_pin(
         .resizable(false)
         .focused(false)
         .visible(false)
-        .inner_size(width, height)
+        .inner_size(
+            f64::from(size.width) / scale_factor,
+            f64::from(size.height) / scale_factor,
+        )
         .center()
         .build()
         .map_err(|_| CommandError::io("无法创建桌面贴图窗口。"))?;
@@ -148,20 +178,17 @@ fn show_pin(
             release_image_owner(&release_app, &release_label);
         }
     });
-    if let Some(monitor) = &monitor {
-        let area = monitor.work_area();
-        let size = PhysicalSize::new(
-            (width * monitor.scale_factor()).round() as u32,
-            (height * monitor.scale_factor()).round() as u32,
-        );
-        let position = PhysicalPosition::new(
-            area.position.x + area.size.width.saturating_sub(size.width) as i32 / 2,
-            area.position.y + area.size.height.saturating_sub(size.height) as i32 / 2,
-        );
-        let _ = window.set_position(position);
-        let _ = window.set_size(size);
-    }
-    if window.show().is_err() {
+    let shown = (|| {
+        if let Some(area) = area {
+            window.set_position(PhysicalPosition::new(
+                area.position.x + area.size.width.saturating_sub(size.width) as i32 / 2,
+                area.position.y + area.size.height.saturating_sub(size.height) as i32 / 2,
+            ))?;
+        }
+        window.set_size(size)?;
+        window.show()
+    })();
+    if shown.is_err() {
         let _ = window.destroy();
         return Err(CommandError::io("无法显示桌面贴图窗口。"));
     }
@@ -176,6 +203,7 @@ pub(crate) async fn pin_create(
     let owner = window.label();
     require_workspace(owner)?;
     let app = window.app_handle();
+    let _work = crate::app_update::begin_work(app)?;
     let PinSource::Image { image } = request.source;
     let tools = ImageTools::get(app)?;
     let pin = tools.pins()?.reserve(owner, image)?;
@@ -421,4 +449,46 @@ pub(crate) async fn pin_close(
         .map_err(|_| CommandError::io("Windows 未能关闭贴图窗口。"))?;
     release_image_owner(app, &label);
     Ok(PinClosed { closed: true })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds_shadow_without_resizing_a_pin_at_fractional_dpi() {
+        let area = Some(PhysicalSize::new(1920, 1040));
+        assert_eq!(
+            pin_window_size(PhysicalSize::new(1200, 800), area, 1.25),
+            PhysicalSize::new(1246, 846),
+        );
+        assert_eq!(
+            pin_window_size(PhysicalSize::new(32, 24), area, 1.25),
+            PhysicalSize::new(78, 70),
+        );
+    }
+
+    #[test]
+    fn uses_remaining_space_for_shadow_when_the_pin_almost_fills_the_screen() {
+        assert_eq!(
+            pin_window_size(
+                PhysicalSize::new(1900, 1020),
+                Some(PhysicalSize::new(1920, 1040)),
+                1.0,
+            ),
+            PhysicalSize::new(1920, 1040),
+        );
+    }
+
+    #[test]
+    fn fits_oversized_pins_to_the_work_area() {
+        assert_eq!(
+            pin_window_size(
+                PhysicalSize::new(3840, 1600),
+                Some(PhysicalSize::new(1920, 1040)),
+                1.0,
+            ),
+            PhysicalSize::new(1920, 836),
+        );
+    }
 }

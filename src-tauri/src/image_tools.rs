@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use tauri::ipc::Response;
 use tauri::{AppHandle, Manager, WebviewWindow, async_runtime};
 
-use crate::toolbox_error::CommandError;
+use crate::{app_update, toolbox_error::CommandError};
 use annotate::EditChange;
 use assets::{Assets, ImageVersion, Operations};
 use jobs::Jobs;
@@ -118,6 +118,23 @@ impl ImageTools {
     }
 }
 
+pub(crate) fn require_idle_for_update(app: &AppHandle) -> Result<(), CommandError> {
+    let tools = ImageTools::get(app)?;
+    if tools.jobs()?.is_working() {
+        return Err(CommandError::busy(
+            "请先完成图片保存或处理任务，再安装更新。",
+        ));
+    }
+    if !tools.pins()?.is_empty() {
+        return Err(CommandError::busy("请先保存并关闭桌面贴图，再安装更新。"));
+    }
+    Ok(())
+}
+
+pub(crate) fn has_unsaved_images(app: &AppHandle) -> Result<bool, CommandError> {
+    Ok(ImageTools::get(app)?.images()?.has_unsaved("main"))
+}
+
 struct RenderPermit<'a>(&'a AtomicUsize);
 
 impl Drop for RenderPermit<'_> {
@@ -161,6 +178,16 @@ pub(crate) fn release_image_owner(app: &AppHandle, owner: &str) {
         }
         jobs::release_owner(&tools, owner);
         pins::release_window(&tools, owner);
+    }
+}
+
+pub(crate) fn release_image_owners(app: &AppHandle, reference: &ImageRef, owners: &[String]) {
+    if let Ok(tools) = ImageTools::get(app)
+        && let Ok(mut images) = tools.images()
+    {
+        for owner in owners {
+            let _ = images.release(reference, owner);
+        }
     }
 }
 
@@ -281,6 +308,7 @@ pub(crate) async fn image_edit(
     let owner = window.label().to_string();
     let app = window.app_handle().clone();
     async_runtime::spawn_blocking(move || {
+        let _work = app_update::begin_work(&app)?;
         let tools = ImageTools::get(&app)?;
         let _permit = tools.render_permit()?;
         let plan = tools

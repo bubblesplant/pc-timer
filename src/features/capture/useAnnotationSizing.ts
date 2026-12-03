@@ -15,36 +15,23 @@ const wheelIdleMs = 250
 export function useWheelSteps() {
   let amount = 0
   let previousTarget: string | undefined
-  let previousDirection = 0
   let previousTime = 0
 
-  return (event: WheelEvent, target: string, allowShift = false) => {
-    const { ctrlKey, shiftKey, deltaMode, deltaX, deltaY, timeStamp } = event
-    const shifted = shiftKey && allowShift
-    const delta = shifted ? deltaY || deltaX : deltaY
-    if (
-      ctrlKey ||
-      (shiftKey && !allowShift) ||
-      !delta ||
-      (!shifted && Math.abs(deltaY) <= Math.abs(deltaX))
-    )
-      return 0
+  return (event: WheelEvent, target: string) => {
+    const { ctrlKey, shiftKey, deltaMode, deltaX, deltaY, timeStamp, DOM_DELTA_PIXEL } = event
+    if (ctrlKey || shiftKey || !deltaY || Math.abs(deltaY) <= Math.abs(deltaX)) return 0
 
     event.preventDefault()
-    const direction = -Math.sign(delta)
-    if (
-      target !== previousTarget ||
-      direction !== previousDirection ||
-      timeStamp - previousTime > wheelIdleMs
-    ) {
-      amount = wheelStep
-    }
+    if (target !== previousTarget || timeStamp - previousTime > wheelIdleMs) amount = 0
     previousTarget = target
-    previousDirection = direction
     previousTime = timeStamp
-    amount +=
-      deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.min(Math.abs(delta), wheelStep) : wheelStep
-    if (amount < wheelStep) return 0
+    if (deltaMode !== DOM_DELTA_PIXEL || Math.abs(deltaY) >= wheelStep) {
+      amount = 0
+      return -Math.sign(deltaY)
+    }
+    amount -= deltaY
+    if (Math.abs(amount) < wheelStep) return 0
+    const direction = Math.sign(amount)
     amount %= wheelStep
     return direction
   }
@@ -59,10 +46,8 @@ export function useAnnotationSizing() {
   }
   const readWheel = useWheelSteps()
 
-  function resizeWithWheel(event: WheelEvent, setting: SizeSetting, allowShift = false) {
-    const direction = readWheel(event, setting, allowShift)
+  function adjustSize(setting: SizeSetting, direction: number) {
     if (!direction) return
-
     const size = sizes[setting]
     const steps = annotationSizeSteps[setting]
     const next =
@@ -72,5 +57,5 @@ export function useAnnotationSizing() {
     if (next !== undefined) size.value = next
   }
 
-  return { ...sizes, resizeWithWheel, readWheel }
+  return { ...sizes, adjustSize, readWheel }
 }

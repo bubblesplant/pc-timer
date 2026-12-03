@@ -2,6 +2,13 @@ import type { Annotation, Point, Rect } from '../toolbox/toolboxApi'
 import type { Size } from './geometry'
 import { clamp } from './geometry'
 
+export function textAnnotationOrigin(point: Point, image: Size, fontSize: number): Point {
+  return {
+    x: clamp(point.x, 0, Math.max(0, image.width - fontSize)),
+    y: clamp(point.y, 0, Math.max(0, image.height - fontSize * 2)),
+  }
+}
+
 function pointBounds(points: Point[], padding: number): Rect {
   const xs = points.map((point) => point.x)
   const ys = points.map((point) => point.y)
@@ -12,13 +19,8 @@ function pointBounds(points: Point[], padding: number): Rect {
 
 export function annotationBounds(mark: Annotation): Rect {
   if (mark.kind === 'mosaic' || mark.kind === 'rectangle') return mark.bounds
-  if (mark.kind === 'arrow')
-    return pointBounds(
-      arrowPreview(mark.start, mark.end, mark.stroke.widthPx),
-      mark.stroke.widthPx / 2,
-    )
-  if (mark.kind === 'pen') return pointBounds(mark.points, mark.stroke.widthPx / 2)
-  if (mark.kind === 'mosaicBrush') return pointBounds(mark.points, mark.widthPx / 2)
+  if (mark.kind === 'arrow') return pointBounds([mark.start, mark.end], 4)
+  if (mark.kind === 'pen' || mark.kind === 'mosaicBrush') return pointBounds(mark.points, 4)
   const lines = mark.text.split('\n')
   const widest = Math.max(
     1,
@@ -68,53 +70,6 @@ export function hitAnnotation(mark: Annotation, point: Point, tolerance: number)
   )
 }
 
-export function wheelSizedLength(length: number, direction: number) {
-  return Math.max(1, length + direction * Math.max(1, Math.round(length / 8)))
-}
-
-export function resizeAnnotationPath(points: Point[], factor: number, image: Size, origin?: Point) {
-  if (points.length < 2 || factor === 1) return { points, factor: 1 }
-  const bounds = pointBounds(points, 0)
-  const extent = Math.max(bounds.width, bounds.height)
-  if (!extent) return { points, factor: 1 }
-  const anchor = origin ?? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
-  const limit = (center: number, low: number, high: number, size: number) =>
-    Math.min(
-      center > low ? center / (center - low) : Infinity,
-      high > center ? (size - 1 - center) / (high - center) : Infinity,
-    )
-  const scale = clamp(
-    factor,
-    1 / extent,
-    Math.min(
-      limit(anchor.x, bounds.x, bounds.x + bounds.width, image.width),
-      limit(anchor.y, bounds.y, bounds.y + bounds.height, image.height),
-    ),
-  )
-  return {
-    points: points.map((point) => ({
-      x: Math.round(anchor.x + (point.x - anchor.x) * scale),
-      y: Math.round(anchor.y + (point.y - anchor.y) * scale),
-    })),
-    factor: scale,
-  }
-}
-
-export function resizeArrowEnd(start: Point, end: Point, offset: number, image: Size): Point {
-  const dx = end.x - start.x
-  const dy = end.y - start.y
-  const length = Math.hypot(dx, dy)
-  if (!length || !offset) return end
-  const limit = (origin: number, delta: number, size: number) =>
-    delta > 0 ? (size - 1 - origin) / delta : delta < 0 ? -origin / delta : Infinity
-  const scale = Math.min(
-    Math.max(1, length + offset) / length,
-    limit(start.x, dx, image.width),
-    limit(start.y, dy, image.height),
-  )
-  return { x: Math.round(start.x + dx * scale), y: Math.round(start.y + dy * scale) }
-}
-
 export function arrowPreview(start: Point, end: Point, width: number) {
   const deltaX = end.x - start.x
   const deltaY = end.y - start.y
@@ -123,20 +78,11 @@ export function arrowPreview(start: Point, end: Point, width: number) {
   const head = Math.min(length * 0.24, Math.max(width * 3.5, 9))
   const headX = (head * deltaX) / length
   const headY = (head * deltaY) / length
+  const roundPixel = (coordinate: number) =>
+    Math.sign(coordinate) * Math.round(Math.abs(coordinate))
   const wing = (side: number) => ({
-    x: end.x - headX + side * headY * 0.55,
-    y: end.y - headY - side * headX * 0.55,
+    x: roundPixel(end.x - headX + side * headY * 0.55),
+    y: roundPixel(end.y - headY - side * headX * 0.55),
   })
   return [start, end, wing(1), end, wing(-1)]
-}
-
-export function resizeAnnotationBounds(bounds: Rect, direction: number, image: Size): Rect {
-  const width = Math.min(image.width, wheelSizedLength(bounds.width, direction))
-  const height = Math.min(image.height, wheelSizedLength(bounds.height, direction))
-  return {
-    x: clamp(Math.round(bounds.x + (bounds.width - width) / 2), 0, image.width - width),
-    y: clamp(Math.round(bounds.y + (bounds.height - height) / 2), 0, image.height - height),
-    width,
-    height,
-  }
 }

@@ -24,6 +24,7 @@ function snapshot(overrides: Partial<CaptureSnapshot> = {}): CaptureSnapshot {
     sessionId: 'session-1',
     revision: 1,
     state: 'selecting',
+    purpose: 'screenshot',
     topologyEpoch: 1,
     monitors: [],
     selection: null,
@@ -77,6 +78,22 @@ it('does not revive a completed session when the request or events arrive out of
   expect(capture.busy.value).toBe(false)
   expect(capture.selected.value).toBe('session-1')
   expect(capture.entries.value).toEqual([{ sessionId: 'session-1', image: edited }])
+})
+
+it('opens a recording selection without starting a recording', async () => {
+  const capture = await mountReady()
+  request.mockResolvedValueOnce(snapshot({ state: 'preparing', purpose: 'recording' }))
+
+  await capture.begin('recording')
+
+  expect(request.mock.calls.slice(1)).toEqual([
+    [
+      'capture_begin',
+      { target: { kind: 'region' }, delayMs: 0, includeCursor: false, purpose: 'recording' },
+    ],
+  ])
+  expect(capture.busy.value).toBe(true)
+  expect(capture.entries.value).toEqual([])
 })
 
 it('releases evicted assets only after no filmstrip or editor still uses the asset ID', async () => {

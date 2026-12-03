@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主窗管理时钟、连点、截图、贴图及快捷键。",
+  "description": "主窗管理时钟、连点、截图、贴图、快捷键及应用更新。",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
@@ -32,6 +32,10 @@
     "allow-get-system-time-zone",
     "allow-list-system-time-zones",
     "allow-set-system-time-zone",
-    "allow-open-time-zone-settings"
+    "allow-open-time-zone-settings",
+    "allow-update-info",
+    "allow-update-check",
+    "allow-update-install",
+    "allow-update-download-page"
   ]
 }

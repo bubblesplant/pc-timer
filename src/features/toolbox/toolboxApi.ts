@@ -36,10 +36,13 @@ export interface MonitorSnapshot {
   previewHeightPx: number
 }
 
+export type CapturePurpose = 'screenshot' | 'recording'
+
 export interface CaptureSnapshot {
   sessionId: string
   revision: number
   state: 'preparing' | 'selecting' | 'editing' | 'finished' | 'cancelled' | 'failed'
+  purpose: CapturePurpose
   topologyEpoch: number
   monitors: MonitorSnapshot[]
   selection: Rect | null
@@ -151,8 +154,8 @@ async function pngObjectUrl(command: string, request: Record<string, unknown>) {
 
 export function readImageUrl(
   image: ImageRef,
-  variant: 'preview' | 'thumbnail',
-  maxEdgePx: number,
+  variant: 'full' | 'preview' | 'thumbnail',
+  maxEdgePx?: number,
   omitAnnotation?: number,
 ) {
   return pngObjectUrl('image_read', { image, variant, maxEdgePx, omitAnnotation })
@@ -160,4 +163,8 @@ export function readImageUrl(
 
 export function readCaptureUrl(sessionId: string, monitorId: string, maxEdgePx: number) {
   return pngObjectUrl('capture_read', { sessionId, monitorId, maxEdgePx })
+}
+
+export function readLongshotUrl(longshotId: string, expectedSections: number, maxEdgePx: number) {
+  return pngObjectUrl('longshot_preview', { longshotId, expectedSections, maxEdgePx })
 }

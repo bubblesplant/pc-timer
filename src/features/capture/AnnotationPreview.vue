@@ -28,6 +28,7 @@ const pathPoints = computed(() => {
       :height="Math.max(0, mark.bounds.height - 1)"
       :stroke="mark.stroke.color"
       :stroke-width="mark.stroke.widthPx"
+      transform="translate(0.5 0.5)"
       fill="none"
       stroke-linejoin="round"
     />
@@ -36,6 +37,7 @@ const pathPoints = computed(() => {
       :points="pathPoints"
       :stroke="mark.stroke.color"
       :stroke-width="mark.stroke.widthPx"
+      transform="translate(0.5 0.5)"
       stroke-linecap="round"
       stroke-linejoin="round"
       fill="none"

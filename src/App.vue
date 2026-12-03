@@ -17,6 +17,8 @@ import { useTaskbarClock } from './features/taskbar/useTaskbarClock'
 import TimeZoneDialog from './features/time-zone/TimeZoneDialog.vue'
 import ShortcutSettings from './features/toolbox/ShortcutSettings.vue'
 import ToolboxSidebar from './features/toolbox/ToolboxSidebar.vue'
+import AppUpdateSettings from './features/update/AppUpdateSettings.vue'
+import { useAppUpdate } from './features/update/useAppUpdate'
 
 const desktop = isTauri()
 const page = ref<ToolboxPage>('clock')
@@ -27,6 +29,8 @@ const taskbarControls = useTemplateRef('taskbar-controls')
 const clicker = useAutoClicker(desktop)
 const { running, stopping, canStop, stop } = clicker
 const capture = useCaptureWorkspace(desktop)
+const updater = useAppUpdate(desktop)
+const { available: availableUpdate } = updater
 
 const pageNames: Record<ToolboxPage, string> = {
   clock: '时区时钟',
@@ -107,6 +111,7 @@ function refreshOnFocus() {
 
 onMounted(() => {
   if (desktop) {
+    void updater.start()
     void refreshSystemClock()
     void loadSystemOptions().catch(() => undefined)
     systemTimer = window.setInterval(refreshOnFocus, 3000)
@@ -142,15 +147,29 @@ onUnmounted(() => {
     <main class="toolbox-content">
       <header class="toolbox-page-heading">
         <h1>{{ pageNames[page] }}</h1>
-        <button
-          v-if="running && page !== 'clicker'"
-          type="button"
-          class="toolbox-button"
-          :disabled="!canStop"
-          @click="stop"
+        <div
+          v-if="(availableUpdate && page !== 'settings') || (running && page !== 'clicker')"
+          class="heading-actions"
         >
-          {{ stopping ? '停止中…' : '停止连点' }}
-        </button>
+          <button
+            v-if="availableUpdate && page !== 'settings'"
+            type="button"
+            class="toolbox-button update-shortcut"
+            :title="`查看 v${availableUpdate.version} 更新`"
+            @click="page = 'settings'"
+          >
+            有新版本
+          </button>
+          <button
+            v-if="running && page !== 'clicker'"
+            type="button"
+            class="toolbox-button"
+            :disabled="!canStop"
+            @click="stop"
+          >
+            {{ stopping ? '停止中…' : '停止连点' }}
+          </button>
+        </div>
       </header>
 
       <section v-if="page === 'clock'" class="clock-workspace" aria-label="时间和小钟">
@@ -231,12 +250,25 @@ onUnmounted(() => {
         <h2>翻译与高级识别</h2>
         <p class="toolbox-muted">翻译将在后续批次交付。当前可在截图中离线识字、校对和复制文字。</p>
       </section>
-      <ShortcutSettings v-else :desktop="desktop" :clicker-running="running" />
+      <template v-else>
+        <AppUpdateSettings :desktop="desktop" :controller="updater" />
+        <ShortcutSettings :desktop="desktop" :clicker-running="running" />
+      </template>
     </main>
   </div>
 </template>
 
 <style scoped>
+.heading-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.update-shortcut {
+  color: var(--primary-ink);
+}
+
 .clock-workspace {
   max-width: 680px;
 }

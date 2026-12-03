@@ -2,6 +2,7 @@ import { expect, it } from 'vite-plus/test'
 import {
   clientToImage,
   clientToScreen,
+  fitCaptureImage,
   positionToolbar,
   rectBetween,
   screenToClient,
@@ -41,4 +42,15 @@ it('keeps the tool strip away from the taskbar and uses the space above the sele
     x: 8,
     y: 88,
   })
+})
+
+it('fits a stitched image in the work area without squeezing it into the original selection', () => {
+  const workArea = { x: 0, y: 28, width: 960, height: 492 }
+  const selection = { x: 80, y: 65, width: 280, height: 180 }
+  const image = { width: 560, height: 1_120 }
+  const anchor = fitCaptureImage(image, selection, workArea, 0.5)
+  expect(anchor.height / anchor.width).toBe(2)
+  expect(anchor.height).toBeGreaterThan(selection.height)
+  expect(anchor.y).toBeGreaterThanOrEqual(workArea.y)
+  expect(anchor.y + anchor.height).toBeLessThan(workArea.y + workArea.height - 80)
 })

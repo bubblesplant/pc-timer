@@ -101,6 +101,7 @@ pub(crate) fn hotkey(
     shortcut: Shortcut,
     state: ShortcutState,
 ) -> Option<AutoClickerState> {
+    let _work = crate::app_update::begin_work(app).ok()?;
     app.try_state::<AutoClicker>()?
         .engine
         .hotkey(shortcut, state)
@@ -261,6 +262,7 @@ pub(crate) fn configure_shortcut(app: &AppHandle, chord: Chord) -> Result<(), Co
 fn set_running(app: &AppHandle, running: bool) -> Result<AutoClickerState, String> {
     let clicker = clicker_state(app)?;
     let (state, changed) = if running {
+        let _work = crate::app_update::begin_work(app).map_err(|error| error.message)?;
         shortcuts::while_not_recording(app, || clicker.engine.set_running(true))?
     } else {
         clicker.engine.set_running(false)?

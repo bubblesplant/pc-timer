@@ -63,15 +63,34 @@ jobs:
       - name: Build and verify offline OCR resources
         run: ./scripts/prepare-windows-ocr.ps1
 
-      - name: Build Tauri app and NSIS installer
-        run: pnpm tauri build --ci --target $env:TAURI_TARGET --bundles nsis --config src-tauri/tauri.ocr.conf.json -- --locked
+      - name: Build Tauri app
+        run: pnpm tauri build --ci --target $env:TAURI_TARGET --no-bundle --config src-tauri/tauri.ocr.conf.json -- --locked
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked --release --target $env:TAURI_TARGET
 
+      - name: Bundle Windows installer
+        id: bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ github.event_name == 'push' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $sign = -not [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)
+          $bundleArgs = @('tauri', 'bundle', '--ci', '--target', $env:TAURI_TARGET, '--bundles', 'nsis', '--config', 'src-tauri/tauri.ocr.conf.json')
+          if (!$sign) {
+            $bundleArgs += '--no-sign'
+            if ($env:GITHUB_EVENT_NAME -eq 'push') {
+              Write-Host '::warning::TAURI_SIGNING_PRIVATE_KEY is missing; this build can produce test artifacts but cannot publish a new release.'
+            }
+          }
+          & pnpm @bundleArgs
+          "signed=$($sign.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+
       - name: Prepare versioned downloads
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          SIGNED_UPDATE: ${{ steps.bundle.outputs.signed }}
         run: |
           $ErrorActionPreference = 'Stop'
           $tauri = Get-Content -Raw -LiteralPath 'src-tauri/tauri.conf.json' | ConvertFrom-Json
@@ -79,8 +98,9 @@ jobs:
           $build = "src-tauri/target/$env:TAURI_TARGET/release"
           $assets = Join-Path $env:RUNNER_TEMP 'pc-timer-release'
           $prefix = "pc-timer-$env:VERSION-windows-x64"
+          $installer = "$build/bundle/nsis/$($tauri.productName)_$($env:VERSION)_x64-setup.exe"
           $files = [ordered]@{
-            "$prefix-setup.exe" = "$build/bundle/nsis/$($tauri.productName)_$($env:VERSION)_x64-setup.exe"
+            "$prefix-setup.exe" = $installer
             "$prefix-portable.exe" = "$build/pc-timer.exe"
           }
 
@@ -112,8 +132,8 @@ jobs:
           }
           $archiveHash = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
           $checksums += "$archiveHash  $archiveName"
-          [IO.File]::WriteAllText((Join-Path $assets 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n")
 
+          $notes = ''
           if (Test-Path -LiteralPath 'CHANGELOG.md') {
             $changelog = Get-Content -Raw -LiteralPath 'CHANGELOG.md'
             $heading = [regex]::Escape("## $env:VERSION")
@@ -122,6 +142,12 @@ jobs:
               [IO.File]::WriteAllText((Join-Path $assets 'release-notes.md'), $notes + "`n")
             }
           }
+
+          if ($env:SIGNED_UPDATE -ceq 'true') {
+            $checksums += ./scripts/prepare-windows-update.ps1 -Repository $env:GITHUB_REPOSITORY `
+              -Version $env:VERSION -SignaturePath "$installer.sig" -AssetsPath $assets -Notes $notes
+          }
+          [IO.File]::WriteAllText((Join-Path $assets 'SHA256SUMS.txt'), ($checksums -join "`n") + "`n")
 
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -143,6 +169,11 @@ jobs:
       group: pc-timer-publish-main
       queue: max
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
       - uses: actions/download-artifact@v8.0.2
         with:
           name: pc-timer-windows-x64-${{ needs.build.outputs.version }}
@@ -173,6 +204,16 @@ jobs:
             fi
           done <<< "$releases"
 
+          if [[ ! -s latest.json || ! -s "$prefix-setup.exe.sig" ]]; then
+            echo '::error::No signed update was produced. Configure the TAURI_SIGNING_PRIVATE_KEY repository secret (and its password, if set), then rerun the build.'
+            exit 1
+          fi
+          if ! command -v minisign >/dev/null; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends minisign
+          fi
+          pwsh -NoProfile -File ../scripts/verify-windows-update.ps1 -Repository "$GITHUB_REPOSITORY" -Version "$VERSION" -AssetsPath .
+
           tagged_ref=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" \
             --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")
           if [[ -n "$tagged_ref" ]]; then
@@ -190,6 +231,6 @@ jobs:
           if [[ -s release-notes.md ]]; then
             notes+=(--notes-file release-notes.md)
           fi
-          gh release create "$tag" "$prefix-setup.exe" "$prefix-portable.zip" "$prefix-portable.exe" SHA256SUMS.txt \
+          gh release create "$tag" "$prefix-setup.exe" "$prefix-setup.exe.sig" "$prefix-portable.zip" "$prefix-portable.exe" SHA256SUMS.txt latest.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
             --title "时区浮标 $tag" "${notes[@]}"

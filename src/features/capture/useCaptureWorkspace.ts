@@ -1,5 +1,5 @@
 import type { UnlistenFn } from '@tauri-apps/api/event'
-import type { Capabilities, CaptureSnapshot, ImageRef } from '../toolbox/toolboxApi'
+import type { Capabilities, CapturePurpose, CaptureSnapshot, ImageRef } from '../toolbox/toolboxApi'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { activeCapture, toolboxError, toolboxListen, toolboxRequest } from '../toolbox/toolboxApi'
 
@@ -99,7 +99,7 @@ export function useCaptureWorkspace(desktop: boolean) {
     }
   }
 
-  async function begin() {
+  async function begin(purpose: CapturePurpose = 'screenshot') {
     if (!canBegin.value) return
     starting.value = true
     error.value = ''
@@ -109,10 +109,15 @@ export function useCaptureWorkspace(desktop: boolean) {
           target: { kind: 'region' },
           delayMs: 0,
           includeCursor: false,
+          purpose,
         }),
       )
     } catch (failure) {
-      if (mounted) error.value = toolboxError(failure, '无法开始截图，请重试。')
+      if (mounted)
+        error.value = toolboxError(
+          failure,
+          purpose === 'recording' ? '无法打开录屏选区，请重试。' : '无法开始截图，请重试。',
+        )
     } finally {
       if (mounted) starting.value = false
     }

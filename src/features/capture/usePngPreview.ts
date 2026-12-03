@@ -1,5 +1,19 @@
 import { onScopeDispose, readonly, shallowRef } from 'vue'
 
+export async function decodePngPreview(url: string) {
+  const image = new Image()
+  image.alt = ''
+  image.draggable = false
+  image.src = url
+  try {
+    await image.decode()
+    return image
+  } catch (failure) {
+    URL.revokeObjectURL(url)
+    throw failure
+  }
+}
+
 export function usePngPreview() {
   const url = shallowRef('')
   let disposed = false

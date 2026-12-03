@@ -1,6 +1,7 @@
 <script setup vapor lang="ts">
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import type { Capabilities, CaptureSnapshot, ImageRef, Point, Rect } from '../toolbox/toolboxApi'
+import type { ScrollAxis } from './captureMedia'
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import {
   activeCapture,
@@ -9,35 +10,61 @@ import {
   toolboxListen,
   toolboxRequest,
 } from '../toolbox/toolboxApi'
-import { clamp, clientToScreen, rectBetween, screenToClient } from './geometry'
+import CaptureMediaControls from './CaptureMediaControls.vue'
+import { clamp, clientToScreen, fitCaptureImage, rectBetween, screenToClient } from './geometry'
 import ImageEditor from './ImageEditor.vue'
+import { useWheelSteps } from './useAnnotationSizing'
+import { useCaptureMedia } from './useCaptureMedia'
 import { usePngPreview } from './usePngPreview'
 
 interface SelectionDrag {
   pointerId: number
   start: Point
-  point: Point
-  sizeOffset: Point
 }
 
 const props = defineProps<{ sessionId: string; monitorId: string }>()
 const previewRetryDelays = [120, 240, 480, 800, 1_200]
 const snapshot = shallowRef<CaptureSnapshot | null>(null)
 const capabilities = shallowRef<Capabilities | null>(null)
+const capabilityError = ref('')
+const connectionError = ref('')
 const selection = shallowRef<Rect | null>(null)
+const selectionStrokeWidth = ref(2)
+const readWheel = useWheelSteps()
 const editedImage = shallowRef<ImageRef | null>(null)
 const drag = shallowRef<SelectionDrag | null>(null)
 const { url: preview, replace: replacePreview } = usePngPreview()
 const submitting = ref(false)
 const pending = ref<'finish' | 'cancel' | 'cancel-selection' | null>(null)
 const error = ref('')
+const media = useCaptureMedia({
+  capture: () => snapshot.value,
+  acceptCapture: accept,
+  syncCapture: getSnapshot,
+})
+const {
+  mode: mediaMode,
+  session: mediaSession,
+  action: mediaAction,
+  axis: scrollAxis,
+  error: mediaError,
+  pollError: mediaPollError,
+  notice: mediaNotice,
+} = media
+const longshotUnavailable = computed(() => {
+  const available = capabilities.value
+  if (!available) return capabilityError.value || '正在检测长截图能力。'
+  return (
+    available.disabledReasons.longshot ||
+    (available.captureModes.includes('region') ? '' : '此平台不支持长截图。')
+  )
+})
 const viewport = shallowRef({ width: window.innerWidth, height: window.innerHeight })
 const monitor = computed(() =>
   snapshot.value?.monitors.find((display) => display.monitorId === props.monitorId),
 )
-const canSelect = computed(
-  () => snapshot.value?.state === 'selecting' && Boolean(monitor.value && preview.value),
-)
+const recordingOnly = computed(() => snapshot.value?.purpose === 'recording')
+const canSelect = computed(() => snapshot.value?.state === 'selecting' && Boolean(monitor.value))
 const displayRect = computed(() => {
   const chosen = snapshot.value?.state === 'editing' ? snapshot.value.selection : selection.value
   return chosen && monitor.value
@@ -59,6 +86,20 @@ const workArea = computed(() =>
     ? screenToClient(monitor.value.workAreaPx, monitor.value.boundsPx, viewport.value)
     : null,
 )
+const editorAnchor = computed(() => {
+  const anchor = displayRect.value
+  const chosen = snapshot.value?.selection
+  const image = editedImage.value
+  const space = workArea.value
+  if (!anchor || !chosen || !image || !space) return anchor
+  if (image.widthPx === chosen.width && image.heightPx === chosen.height) return anchor
+  return fitCaptureImage(
+    { width: image.widthPx, height: image.heightPx },
+    anchor,
+    space,
+    Math.min(anchor.width / chosen.width, anchor.height / chosen.height),
+  )
+})
 const selectionStyle = computed(() => {
   const rect = displayRect.value
   if (!rect) return undefined
@@ -71,8 +112,13 @@ const selectionStyle = computed(() => {
 })
 const status = computed(() => {
   if (error.value) return error.value
-  if (pending.value === 'cancel-selection') return '正在关闭截图…'
-  if (canSelect.value) return submitting.value ? '正在生成截图…' : ''
+  if (mediaError.value) return mediaError.value
+  if (!snapshot.value && connectionError.value) return connectionError.value
+  if (pending.value === 'cancel-selection') return '正在关闭选区…'
+  if (canSelect.value) {
+    if (!submitting.value) return ''
+    return recordingOnly.value ? '正在锁定录屏选区…' : '正在生成截图…'
+  }
   if (snapshot.value?.state === 'editing') return ''
   return snapshot.value?.state === 'finished' || snapshot.value?.state === 'cancelled'
     ? '正在关闭截图…'
@@ -87,7 +133,10 @@ function accept(next: CaptureSnapshot) {
   if (!mounted || next.sessionId !== props.sessionId) return
   if (snapshot.value && next.revision <= snapshot.value.revision) return
   snapshot.value = next
-  if (!activeCapture(next)) replacePreview()
+  if (!activeCapture(next)) {
+    media.reset()
+    replacePreview()
+  }
   if (
     next.state === 'editing' &&
     next.image &&
@@ -141,6 +190,20 @@ async function loadPreview() {
 }
 
 watch(
+  canSelect,
+  (ready) => {
+    const current = snapshot.value
+    if (!ready || !mounted || mediaMode.value || pending.value || current?.state !== 'selecting')
+      return
+    void toolboxRequest<void>('capture_selection_ready', {
+      sessionId: props.sessionId,
+      expectedRevision: current.revision,
+    }).catch(() => undefined)
+  },
+  { flush: 'post' },
+)
+
+watch(
   () => monitor.value?.monitorId,
   (id) => {
     if (id) void loadPreview()
@@ -156,28 +219,14 @@ function screenPoint(event: PointerEvent) {
   )
 }
 
-function adjustedEdge(start: number, point: number, offset: number, min: number, max: number) {
-  const direction = Math.sign(point - start)
-  if (!direction) return start
-  const limit = direction > 0 ? max - start : start - min
-  return start + direction * clamp(Math.abs(point - start) + offset, 1, limit)
-}
-
-function dragRectangle(current: SelectionDrag, bounds: Rect) {
-  const { start, point, sizeOffset } = current
-  return rectBetween(start, {
-    x: adjustedEdge(start.x, point.x, sizeOffset.x, bounds.x, bounds.x + bounds.width),
-    y: adjustedEdge(start.y, point.y, sizeOffset.y, bounds.y, bounds.y + bounds.height),
-  })
-}
-
 function beginDrag(event: PointerEvent) {
   if (!canSelect.value || submitting.value || pending.value || drag.value || event.button !== 0)
     return
   const start = screenPoint(event)
   if (!start) return
   error.value = ''
-  drag.value = { pointerId: event.pointerId, start, point: start, sizeOffset: { x: 0, y: 0 } }
+  if (mediaError.value) media.reset()
+  drag.value = { pointerId: event.pointerId, start }
   selection.value = rectBetween(start, start)
   const surface = event.currentTarget as HTMLElement
   surface.setPointerCapture(event.pointerId)
@@ -186,41 +235,16 @@ function beginDrag(event: PointerEvent) {
 
 function updateDrag(event: PointerEvent) {
   const current = drag.value
-  const bounds = monitor.value?.boundsPx
-  if (!current || current.pointerId !== event.pointerId || !bounds) return
+  if (!current || current.pointerId !== event.pointerId) return
   const point = screenPoint(event)
-  if (!point) return
-  const next = { ...current, point }
-  drag.value = next
-  selection.value = dragRectangle(next, bounds)
+  if (point) selection.value = rectBetween(current.start, point)
 }
 
-function resizeDrag(event: WheelEvent) {
-  const current = drag.value
-  const bounds = monitor.value?.boundsPx
+function resizeSelectionStroke(event: WheelEvent) {
   const rectangle = selection.value
-  const { deltaMode, deltaX, deltaY, ctrlKey, shiftKey } = event
-  if (!current || !bounds || !rectangle?.width || !rectangle.height) return
-  if (ctrlKey || shiftKey || Math.abs(deltaY) <= Math.abs(deltaX)) return
-  event.preventDefault()
-
-  const base = rectBetween(current.start, current.point)
-  const step =
-    deltaMode === WheelEvent.DOM_DELTA_PIXEL ? clamp(Math.round(Math.abs(deltaY) / 3), 1, 16) : 16
-  const change = -Math.sign(deltaY) * step
-  const next = {
-    ...current,
-    sizeOffset: {
-      x: rectangle.width - base.width + change,
-      y: rectangle.height - base.height + change,
-    },
-  }
-  const resized = dragRectangle(next, bounds)
-  drag.value = {
-    ...next,
-    sizeOffset: { x: resized.width - base.width, y: resized.height - base.height },
-  }
-  selection.value = resized
+  if (!drag.value || !rectangle?.width || !rectangle.height) return
+  const direction = readWheel(event, 'captureSelectionStroke')
+  if (direction) selectionStrokeWidth.value = clamp(selectionStrokeWidth.value + direction, 1, 8)
 }
 
 function endDrag(event: PointerEvent) {
@@ -255,6 +279,11 @@ async function submitSelection(rectangle: Rect) {
     accept(updated)
     if (!mounted || pending.value || snapshot.value?.state !== 'selecting') return
     if (snapshot.value.revision !== updated.revision) throw new Error('选区已变化，请重新框选。')
+    if (current.purpose === 'recording') {
+      await media.prepareRecording()
+      if (mediaSession.value?.kind === 'recording') selection.value = null
+      return
+    }
     accept(
       await toolboxRequest<CaptureSnapshot>('capture_commit', {
         sessionId: props.sessionId,
@@ -264,7 +293,7 @@ async function submitSelection(rectangle: Rect) {
   } catch (failure) {
     if (mounted && !pending.value && snapshot.value?.state === 'selecting') {
       selection.value = null
-      error.value = toolboxError(failure, '无法生成截图，请重新框选。')
+      error.value = toolboxError(failure, '无法使用当前选区，请重新框选。')
       await getSnapshot().catch(() => undefined)
     }
   } finally {
@@ -274,7 +303,7 @@ async function submitSelection(rectangle: Rect) {
 
 async function finish(image: ImageRef) {
   const current = snapshot.value
-  if (pending.value || current?.state !== 'editing') return
+  if (pending.value || mediaMode.value || mediaAction.value || current?.state !== 'editing') return
   pending.value = 'finish'
   error.value = ''
   try {
@@ -294,7 +323,13 @@ async function finish(image: ImageRef) {
 }
 
 async function cancel() {
-  if (pending.value || (snapshot.value && !activeCapture(snapshot.value))) return
+  const preparingRecording = mediaAction.value === 'prepare-recording' && !mediaSession.value
+  if (
+    pending.value ||
+    (!preparingRecording && (mediaMode.value || mediaAction.value)) ||
+    (snapshot.value && !activeCapture(snapshot.value))
+  )
+    return
   pending.value = snapshot.value?.state === 'editing' ? 'cancel' : 'cancel-selection'
   discardDrag()
   error.value = ''
@@ -308,6 +343,12 @@ async function cancel() {
 }
 
 async function connect() {
+  const reportFailure = (failure: unknown) => {
+    if (mounted && !snapshot.value)
+      connectionError.value = toolboxError(failure, '未能连接截图窗口。')
+  }
+  const refresh = () => getSnapshot().catch(reportFailure)
+  void refresh()
   try {
     const detach = await toolboxListen<CaptureSnapshot>('toolbox-capture-changed', accept)
     if (!mounted) {
@@ -315,9 +356,10 @@ async function connect() {
       return
     }
     unlisten = detach
-    await getSnapshot()
   } catch (failure) {
-    if (mounted) error.value = toolboxError(failure, '未能连接截图窗口。')
+    reportFailure(failure)
+  } finally {
+    if (mounted) await refresh()
   }
 }
 
@@ -325,8 +367,41 @@ function resize() {
   viewport.value = { width: window.innerWidth, height: window.innerHeight }
 }
 
+function startLongshot(axis: ScrollAxis) {
+  if (pending.value || longshotUnavailable.value) return
+  error.value = ''
+  void media.startLongshot(axis)
+}
+
+async function loadCapabilities() {
+  try {
+    const result = await toolboxRequest<Capabilities>('capabilities')
+    if (mounted) capabilities.value = result
+  } catch (failure) {
+    if (mounted) capabilityError.value = toolboxError(failure, '无法检测长截图能力。')
+  }
+}
+
+function prepareRecording() {
+  if (pending.value || mediaMode.value) return
+  error.value = ''
+  void media.prepareRecording()
+}
+
+function leaveMedia() {
+  if (mediaAction.value === 'prepare-recording' && !mediaSession.value) void cancel()
+  else void media.returnToEditor()
+}
+
 function handleKey(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || (snapshot.value?.state === 'editing' && onThisScreen.value)) return
+  if (event.key !== 'Escape') return
+  if (mediaMode.value) {
+    event.preventDefault()
+    if (mediaAction.value === 'prepare-recording' && !mediaSession.value) void cancel()
+    else void media.returnOnEscape()
+    return
+  }
+  if (snapshot.value?.state === 'editing' && onThisScreen.value) return
   event.preventDefault()
   void cancel()
 }
@@ -336,11 +411,7 @@ onMounted(() => {
   window.addEventListener('resize', resize)
   window.addEventListener('keydown', handleKey)
   void connect()
-  void toolboxRequest<Capabilities>('capabilities')
-    .then((result) => {
-      if (mounted) capabilities.value = result
-    })
-    .catch(() => undefined)
+  void loadCapabilities()
 })
 
 onUnmounted(() => {
@@ -352,65 +423,105 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="capture-overlay" aria-label="桌面区域截图">
-    <img v-if="preview" class="capture-frozen" :src="preview" alt="" draggable="false" />
-    <div
-      v-if="canSelect"
-      class="capture-selection"
-      @pointerdown="beginDrag"
-      @pointermove="updateDrag"
-      @pointerup="endDrag"
-      @pointercancel="discardDrag"
-      @lostpointercapture="discardDrag"
-      @wheel="resizeDrag"
-    >
-      <div v-if="selection && displayRect" class="selection-box" :style="selectionStyle">
-        <span class="selection-dimensions" :class="{ 'inside-box': displayRect.y < 27 }">
-          {{ selection.width }} × {{ selection.height }}
+  <main
+    class="capture-overlay"
+    :class="{
+      'is-live': mediaMode,
+      'is-longshot': mediaMode === 'longshot',
+      'is-recording-selection': recordingOnly,
+    }"
+    :style="{ '--selection-stroke-width': `${selectionStrokeWidth}px` }"
+    :aria-label="recordingOnly ? '桌面录屏选区' : '桌面区域截图'"
+  >
+    <CaptureMediaControls
+      v-if="mediaMode"
+      :mode="mediaMode"
+      :session="mediaSession"
+      :axis="scrollAxis"
+      :selection="snapshot?.selection ?? null"
+      :action="mediaAction"
+      :error="mediaError"
+      :poll-error="mediaPollError"
+      :notice="mediaNotice"
+      :gif-available="capabilities?.recordingFormats.includes('gif') ?? true"
+      :recording-only="recordingOnly"
+      @finish-longshot="media.finishLongshot"
+      @start-recording="media.startRecording"
+      @control="media.recordControl"
+      @save="media.exportRecording"
+      @back="leaveMedia"
+      @retry="media.retry"
+    />
+    <template v-else>
+      <img v-if="preview" class="capture-frozen" :src="preview" alt="" draggable="false" />
+      <div
+        v-if="canSelect"
+        class="capture-selection"
+        @pointerdown="beginDrag"
+        @pointermove="updateDrag"
+        @pointerup="endDrag"
+        @pointercancel="discardDrag"
+        @lostpointercapture="discardDrag"
+        @wheel="resizeSelectionStroke"
+      >
+        <div v-if="selection && displayRect" class="selection-box" :style="selectionStyle">
+          <span class="selection-dimensions" :class="{ 'inside-box': displayRect.y < 27 }">
+            {{ selection.width }} × {{ selection.height }}
+          </span>
+        </div>
+        <span v-else-if="recordingOnly" class="capture-instructions">
+          拖动框选录屏区域，松手后点击「开始录制」 · Esc 取消
+        </span>
+        <span v-else class="capture-instructions">
+          {{
+            preview
+              ? '拖动框选 · 按住左键滚轮调边框粗细 · 松手后编辑 · Esc 取消'
+              : '正在读取桌面预览…'
+          }}
         </span>
       </div>
-      <span v-else class="capture-instructions">
-        拖动框选 · 按住左键，上滚放大、下滚缩小 · 松手后编辑 · Esc 取消
-      </span>
-    </div>
 
-    <ImageEditor
-      v-if="
-        snapshot?.state === 'editing' &&
-        pending !== 'cancel-selection' &&
-        editedImage &&
-        displayRect &&
-        workArea &&
-        onThisScreen
-      "
-      :image="editedImage"
-      :anchor="displayRect"
-      :work-area="workArea"
-      :languages="capabilities?.ocrLanguages"
-      :ocr-unavailable="capabilities?.disabledReasons.ocr"
-      :png-supported="
-        capabilities
-          ? capabilities.imageFormats.some((format) => format.toLowerCase() === 'png')
-          : true
-      "
-      :finishing="Boolean(pending)"
-      @edit="editedImage = $event"
-      @finish="finish"
-      @close="cancel"
-    />
+      <ImageEditor
+        v-if="
+          snapshot?.state === 'editing' &&
+          pending !== 'cancel-selection' &&
+          editedImage &&
+          editorAnchor &&
+          workArea &&
+          onThisScreen
+        "
+        :image="editedImage"
+        :anchor="editorAnchor"
+        :work-area="workArea"
+        :languages="capabilities?.ocrLanguages"
+        :ocr-unavailable="capabilities?.disabledReasons.ocr"
+        :longshot-unavailable="longshotUnavailable"
+        :png-supported="
+          capabilities
+            ? capabilities.imageFormats.some((format) => format.toLowerCase() === 'png')
+            : true
+        "
+        :finishing="Boolean(pending || mediaAction)"
+        @edit="editedImage = $event"
+        @finish="finish"
+        @close="cancel"
+        @longshot="startLongshot"
+        @record="prepareRecording"
+      />
 
-    <div v-if="status" class="capture-toast" role="status">
-      <span>{{ status }}</span>
-      <button
-        v-if="error && (!snapshot || activeCapture(snapshot))"
-        type="button"
-        class="toolbox-button"
-        :disabled="Boolean(pending)"
-        @click="cancel"
-      >
-        取消截图
-      </button>
-    </div>
+      <div v-if="status" class="capture-toast" role="status">
+        <span>{{ status }}</span>
+        <button
+          v-if="(error || mediaError) && (!snapshot || activeCapture(snapshot))"
+          type="button"
+          class="toolbox-button"
+          :disabled="Boolean(pending)"
+          @click="cancel"
+        >
+          {{ recordingOnly ? '取消录屏' : '取消截图' }}
+        </button>
+      </div>
+    </template>
   </main>
 </template>
 
@@ -421,6 +532,28 @@ onUnmounted(() => {
   overflow: hidden;
   background: #1b172f;
   user-select: none;
+}
+
+.capture-overlay.is-live {
+  display: grid;
+  place-items: center;
+  padding: 5px;
+  background: #2c2136;
+}
+
+.capture-overlay.is-live:not(.is-longshot) {
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.capture-overlay.is-longshot {
+  place-items: stretch;
+  padding: 0;
+  background: var(--paper-bright);
+}
+
+:global(body:has(.capture-overlay.is-live)) {
+  min-width: 0;
+  overflow: hidden;
 }
 
 .capture-frozen,
@@ -448,15 +581,23 @@ onUnmounted(() => {
 
 .selection-box {
   position: absolute;
-  border: 2px solid var(--selection);
-  box-shadow: 0 0 0 200vmax #19142d8a;
+  box-shadow:
+    inset 0 0 0 var(--selection-stroke-width) var(--selection),
+    0 0 0 200vmax #19142d8a;
   pointer-events: none;
+}
+
+.is-recording-selection .selection-box {
+  box-shadow:
+    inset 0 0 0 var(--selection-stroke-width) #ff8c76,
+    inset 0 0 0 calc(var(--selection-stroke-width) + 1px) #6d1828,
+    0 0 0 200vmax #19142d8a;
 }
 
 .selection-dimensions {
   position: absolute;
-  bottom: calc(100% + 5px);
-  left: 0;
+  bottom: calc(100% + 3px);
+  left: 2px;
   padding: 2px 8px;
   border-radius: 7px;
   background: #2d213cda;
@@ -467,7 +608,7 @@ onUnmounted(() => {
 }
 
 .selection-dimensions.inside-box {
-  top: 3px;
+  top: 5px;
   bottom: auto;
 }
 

@@ -2,6 +2,7 @@
 
 use tauri::{Manager, RunEvent, WindowEvent};
 
+mod app_update;
 mod auto_clicker;
 mod capture;
 mod compact;
@@ -14,7 +15,14 @@ mod tray;
 
 fn main() {
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(app_update::AppUpdate::default())
         .manage(capture::CaptureManager::default())
+        .manage(capture::recording::Recorder::default())
+        .register_asynchronous_uri_scheme_protocol(
+            capture::recording::preview::SCHEME,
+            capture::recording::preview::respond,
+        )
         .manage(compact::CompactMode::default())
         .manage(image_tools::ImageTools::default())
         .manage(shortcuts::Shortcuts::default())
@@ -34,11 +42,23 @@ fn main() {
             capture::capabilities,
             capture::capture_begin,
             capture::capture_get,
+            capture::capture_selection_ready,
             capture::capture_read,
             capture::capture_update,
             capture::capture_commit,
             capture::capture_finish,
             capture::capture_cancel,
+            capture::longshot::longshot_begin,
+            capture::longshot::longshot_step,
+            capture::longshot::longshot_preview,
+            capture::longshot::longshot_finish,
+            capture::longshot::longshot_cancel,
+            capture::recording::record_prepare,
+            capture::recording::record_start,
+            capture::recording::record_get,
+            capture::recording::record_preview,
+            capture::recording::record_control,
+            capture::recording::record_export,
             compact::set_compact_mode,
             image_tools::image_read,
             image_tools::image_release,
@@ -61,6 +81,10 @@ fn main() {
             time_zone::list_system_time_zones,
             time_zone::set_system_time_zone,
             time_zone::open_time_zone_settings,
+            app_update::update_info,
+            app_update::update_check,
+            app_update::update_install,
+            app_update::update_download_page,
         ])
         .build(tauri::generate_context!())
         .expect("无法启动泡泡工具箱");
@@ -88,6 +112,7 @@ fn main() {
             WindowEvent::Destroyed => {
                 if label == "main" {
                     shortcuts::stop_recording();
+                    capture::recording::window_closed(app, &label);
                     auto_clicker::shutdown(app);
                 }
                 if label == "main" || label.starts_with("capture-") {
@@ -99,6 +124,7 @@ fn main() {
         },
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             shortcuts::stop_recording();
+            capture::recording::window_closed(app, "main");
             capture::shutdown(app);
             auto_clicker::shutdown(app);
         }

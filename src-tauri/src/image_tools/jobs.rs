@@ -101,7 +101,7 @@ pub(super) struct Jobs {
 }
 
 impl ImageTools {
-    fn jobs(&self) -> Result<std::sync::MutexGuard<'_, Jobs>, CommandError> {
+    pub(super) fn jobs(&self) -> Result<std::sync::MutexGuard<'_, Jobs>, CommandError> {
         self.jobs
             .lock()
             .map_err(|_| CommandError::unavailable("图片任务暂不可用。"))
@@ -109,6 +109,10 @@ impl ImageTools {
 }
 
 impl Jobs {
+    pub(super) fn is_working(&self) -> bool {
+        self.entries.values().any(|entry| entry.working)
+    }
+
     fn queue(&mut self, owner: String, kind: JobKind) -> Result<(u64, JobSnapshot), CommandError> {
         let active = self.entries.values().filter(|entry| entry.working);
         if active.clone().count() >= MAX_RUNNING
@@ -250,6 +254,7 @@ pub(super) fn start_job(
     kind: JobKind,
     run: impl FnOnce(&JobControl) -> Result<JobResult, CommandError> + Send + 'static,
 ) -> Result<JobSnapshot, CommandError> {
+    let _work = crate::app_update::begin_work(app)?;
     let tools = ImageTools::get(app)?;
     let (id, snapshot) = {
         let mut jobs = tools.jobs()?;
@@ -343,6 +348,7 @@ pub(crate) async fn image_output(
         verify_png(&png, image.dimensions())?;
         if let Some(path) = path {
             windows_io::save_png(&path, &png, || control.start_commit())?;
+            tools.images()?.mark_saved(&request.image);
         } else {
             windows_io::copy_image(window_id, &image, &png, || control.start_commit())?;
         }

@@ -355,6 +355,7 @@ pub(crate) fn with_commit<R>(
     app: &AppHandle,
     operation: impl FnOnce() -> Result<R, CommandError>,
 ) -> Result<R, CommandError> {
+    let _work = crate::app_update::begin_work(app)?;
     let shortcuts = app.state::<Shortcuts>();
     let _commit = shortcuts
         .commits

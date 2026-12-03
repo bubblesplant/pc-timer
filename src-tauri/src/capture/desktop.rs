@@ -1,3 +1,5 @@
+mod cursor;
+
 use std::{
     collections::HashSet,
     ffi::c_void,
@@ -7,7 +9,7 @@ use std::{
 
 use image::{RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
-use tauri::WebviewWindow;
+use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, POINT, RECT},
     Graphics::{
@@ -16,7 +18,8 @@ use windows_sys::Win32::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC,
             CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors,
             GdiFlush, GetDC, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, HMONITOR, MONITORINFOEXW,
-            ReleaseDC, SRCCOPY, SelectObject,
+            RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SRCCOPY,
+            SelectObject,
         },
     },
     UI::{
@@ -25,9 +28,10 @@ use windows_sys::Win32::{
             MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
         },
         WindowsAndMessaging::{
-            GetClientRect, GetCursorPos, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindowVisible,
-            MONITORINFOF_PRIMARY, SW_HIDE, SW_SHOWNA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
-            SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, ShowWindow,
+            GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST,
+            IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SW_SHOWNA, SWP_HIDEWINDOW,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
         },
     },
 };
@@ -44,10 +48,10 @@ pub(super) const MAX_PREVIEW_EDGE: u32 = 2560;
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Rect {
-    x: i32,
-    y: i32,
-    width: u32,
-    height: u32,
+    pub(super) x: i32,
+    pub(super) y: i32,
+    pub(super) width: u32,
+    pub(super) height: u32,
 }
 
 impl Rect {
@@ -62,11 +66,11 @@ impl Rect {
         })
     }
 
-    fn right(self) -> i64 {
+    pub(super) fn right(self) -> i64 {
         i64::from(self.x) + i64::from(self.width)
     }
 
-    fn bottom(self) -> i64 {
+    pub(super) fn bottom(self) -> i64 {
         i64::from(self.y) + i64::from(self.height)
     }
 
@@ -74,7 +78,7 @@ impl Rect {
         u64::from(self.width) * u64::from(self.height)
     }
 
-    fn intersection(self, other: Self) -> Option<Self> {
+    pub(super) fn intersection(self, other: Self) -> Option<Self> {
         let left = self.x.max(other.x);
         let top = self.y.max(other.y);
         let width = self.right().min(other.right()) - i64::from(left);
@@ -117,10 +121,10 @@ pub(super) struct Display {
     primary: bool,
 }
 
-struct DesktopDpi(DPI_AWARENESS_CONTEXT);
+pub(super) struct DesktopDpi(DPI_AWARENESS_CONTEXT);
 
 impl DesktopDpi {
-    fn enter() -> Result<Self, CommandError> {
+    pub(super) fn enter() -> Result<Self, CommandError> {
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         if previous.is_null() {
@@ -280,7 +284,11 @@ impl Drop for SelectedBitmap<'_> {
     }
 }
 
-fn screen_image(screen: &ScreenDc, rect: Rect) -> Result<RgbaImage, CommandError> {
+fn screen_image(
+    screen: &ScreenDc,
+    rect: Rect,
+    cursor: Option<&cursor::FrameCursor>,
+) -> Result<RgbaImage, CommandError> {
     let failed = || CommandError::io("无法冻结当前桌面的画面。请返回普通桌面后重试。");
     let width = rect.width as i32;
     let height = rect.height as i32;
@@ -316,7 +324,7 @@ fn screen_image(screen: &ScreenDc, rect: Rect) -> Result<RgbaImage, CommandError
         return Err(failed());
     }
     let _selected = SelectedBitmap(&memory, previous);
-    if unsafe {
+    let copy_screen = || unsafe {
         BitBlt(
             memory.0,
             0,
@@ -327,10 +335,13 @@ fn screen_image(screen: &ScreenDc, rect: Rect) -> Result<RgbaImage, CommandError
             rect.x,
             rect.y,
             SRCCOPY | CAPTUREBLT,
-        )
-    } == 0
-        || unsafe { GdiFlush() } == 0
-    {
+        ) != 0
+            && GdiFlush() != 0
+    };
+    if !copy_screen() {
+        return Err(failed());
+    }
+    if cursor.is_some_and(|cursor| !cursor.draw(memory.0, rect)) && !copy_screen() {
         return Err(failed());
     }
     let raw = unsafe { slice::from_raw_parts(bits.cast::<u8>(), rect.area() as usize * 4) };
@@ -342,7 +353,9 @@ fn screen_image(screen: &ScreenDc, rect: Rect) -> Result<RgbaImage, CommandError
     RgbaImage::from_raw(rect.width, rect.height, rgba).ok_or_else(failed)
 }
 
-pub(super) fn freeze(monitors: &[Display]) -> Result<Vec<RgbaImage>, CommandError> {
+fn with_screen<T>(
+    read: impl FnOnce(&ScreenDc) -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
     let _dpi = DesktopDpi::enter()?;
     if unsafe { DwmFlush() } < 0 {
         return Err(CommandError::io("Windows 未能同步桌面画面，截图已取消。"));
@@ -351,11 +364,47 @@ pub(super) fn freeze(monitors: &[Display]) -> Result<Vec<RgbaImage>, CommandErro
     if dc.is_null() {
         return Err(CommandError::unavailable("当前 Windows 桌面不可截图。"));
     }
-    let screen = ScreenDc(dc);
-    monitors
-        .iter()
-        .map(|monitor| screen_image(&screen, monitor.bounds))
-        .collect()
+    read(&ScreenDc(dc))
+}
+
+pub(super) fn freeze(monitors: &[Display]) -> Result<Vec<RgbaImage>, CommandError> {
+    with_screen(|screen| {
+        monitors
+            .iter()
+            .map(|monitor| screen_image(screen, monitor.bounds, None))
+            .collect()
+    })
+}
+
+pub(super) fn sample_region(
+    selection: Rect,
+    monitors: &[Display],
+    show_cursor: bool,
+) -> Result<RgbaImage, CommandError> {
+    with_screen(|screen| {
+        let cursor = if show_cursor {
+            cursor::FrameCursor::capture(selection)
+        } else {
+            None
+        };
+        let regions = monitors
+            .iter()
+            .filter_map(|monitor| selection.intersection(monitor.bounds));
+        let mut result = None;
+        for overlap in regions {
+            if overlap == selection {
+                return screen_image(screen, selection, cursor.as_ref());
+            }
+            let tile = screen_image(screen, overlap, cursor.as_ref())?;
+            imageops::replace(
+                result.get_or_insert_with(|| RgbaImage::new(selection.width, selection.height)),
+                &tile,
+                i64::from(overlap.x) - i64::from(selection.x),
+                i64::from(overlap.y) - i64::from(selection.y),
+            );
+        }
+        result.ok_or_else(|| CommandError::unavailable("选区已离开当前桌面。"))
+    })
 }
 
 pub(super) fn crop(selection: Rect, monitors: &[Display], frames: &[RgbaImage]) -> RgbaImage {
@@ -385,6 +434,22 @@ pub(super) fn needs_hide(handle: HWND) -> bool {
     unsafe { IsWindowVisible(handle) != 0 && IsIconic(handle) == 0 }
 }
 
+pub(super) fn exclude_control(handle: HWND, excluded: bool) -> Result<(), CommandError> {
+    let affinity = if excluded {
+        WDA_EXCLUDEFROMCAPTURE
+    } else {
+        WDA_NONE
+    };
+    if unsafe { SetWindowDisplayAffinity(handle, affinity) } == 0 {
+        return Err(CommandError::unavailable(if excluded {
+            "Windows 无法将控制条排除出画面，请缩小选区，为控制条留出空间。"
+        } else {
+            "Windows 未能恢复截图窗口的显示属性。"
+        }));
+    }
+    Ok(())
+}
+
 pub(super) fn set_visibility(handle: HWND, visible: bool) -> Result<(), CommandError> {
     let visibility = if visible {
         SWP_SHOWWINDOW
@@ -411,19 +476,10 @@ pub(super) fn set_visibility(handle: HWND, visible: bool) -> Result<(), CommandE
     Ok(())
 }
 
-pub(super) fn position_overlay(
-    window: &WebviewWindow,
-    bounds: Rect,
-    visible: bool,
-) -> Result<(), CommandError> {
+pub(super) fn position_overlay(window: &WebviewWindow, bounds: Rect) -> Result<(), CommandError> {
     let _dpi = DesktopDpi::enter()?;
     let failed = || CommandError::io("无法定位截图选区窗口。");
     let handle = window.hwnd().map_err(|_| failed())?.0;
-    let visibility = if visible {
-        SWP_SHOWWINDOW
-    } else {
-        SWP_HIDEWINDOW
-    };
     for _attempt in 0..2 {
         if unsafe {
             SetWindowPos(
@@ -433,7 +489,7 @@ pub(super) fn position_overlay(
                 bounds.y,
                 bounds.width as i32,
                 bounds.height as i32,
-                SWP_NOACTIVATE | visibility,
+                SWP_NOACTIVATE,
             )
         } == 0
         {
@@ -451,6 +507,67 @@ pub(super) fn position_overlay(
         }
     }
     Err(failed())
+}
+
+pub(super) fn position_selection(window: &WebviewWindow, bounds: Rect) -> Result<(), CommandError> {
+    position_overlay(window, bounds)?;
+    let failed = || CommandError::io("无法同步截图选区窗口的画面尺寸。");
+    let webview = window.as_ref();
+    let size = PhysicalSize::new(bounds.width, bounds.height);
+    webview
+        .set_bounds(tauri::Rect {
+            position: PhysicalPosition::new(0, 0).into(),
+            size: size.into(),
+        })
+        .map_err(|_| failed())?;
+    if webview.size().map_err(|_| failed())? != size {
+        return Err(failed());
+    }
+    Ok(())
+}
+
+pub(super) fn present_overlay(window: &WebviewWindow, focus: bool) -> Result<(), CommandError> {
+    let failed = || CommandError::io("无法显示截图选区窗口。");
+    let handle = window.hwnd().map_err(|_| failed())?.0;
+    window.show().map_err(|_| failed())?;
+    if unsafe { IsWindowVisible(handle) } == 0 {
+        set_visibility(handle, true)?;
+    }
+    let webview = window.as_ref();
+    webview.show().map_err(|_| failed())?;
+    if focus {
+        let _ = window.set_focus();
+        if unsafe { GetForegroundWindow() } == handle {
+            let _ = webview.set_focus();
+        }
+    }
+    invalidate_overlay(handle);
+    Ok(())
+}
+
+pub(super) fn repaint_selection(window: &WebviewWindow) {
+    if let Ok(handle) = window.hwnd()
+        && unsafe { IsWindowVisible(handle.0) } != 0
+    {
+        unsafe {
+            RedrawWindow(
+                handle.0,
+                null(),
+                null_mut(),
+                RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+            )
+        };
+    }
+}
+
+pub(super) fn present_control(handle: HWND) -> Result<(), CommandError> {
+    set_visibility(handle, true)?;
+    invalidate_overlay(handle);
+    Ok(())
+}
+
+fn invalidate_overlay(handle: HWND) {
+    unsafe { RedrawWindow(handle, null(), null_mut(), RDW_INVALIDATE | RDW_ALLCHILDREN) };
 }
 
 #[cfg(test)]

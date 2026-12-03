@@ -24,6 +24,7 @@ struct Asset {
     rendered: Option<Arc<RgbaImage>>,
     versions: BTreeMap<u64, Version>,
     current: u64,
+    saved: Option<u64>,
     timeline: Vec<Operations>,
     cursor: usize,
     history_bytes: usize,
@@ -181,6 +182,7 @@ impl Assets {
                     },
                 )]),
                 current: 1,
+                saved: None,
                 timeline: Vec::new(),
                 cursor: 0,
                 history_bytes: 0,
@@ -213,6 +215,24 @@ impl Assets {
             },
             operations: Arc::clone(&version.operations),
         })
+    }
+
+    pub(super) fn has_unsaved(&self, owner: &str) -> bool {
+        self.entries.values().any(|asset| {
+            asset.saved != Some(asset.current)
+                && asset
+                    .versions
+                    .get(&asset.current)
+                    .is_some_and(|version| version.owners.contains(owner))
+        })
+    }
+
+    pub(super) fn mark_saved(&mut self, reference: &ImageRef) {
+        if let Some(asset) = self.entries.get_mut(&reference.asset_id)
+            && asset.current == reference.revision
+        {
+            asset.saved = Some(reference.revision);
+        }
     }
 
     pub(super) fn grant(
@@ -395,6 +415,44 @@ impl Assets {
 mod tests {
     use super::*;
     use image::Rgba;
+
+    #[test]
+    fn saving_a_screenshot_only_clears_the_warning_for_its_current_revision() {
+        use super::super::ImageRect;
+
+        let mut images = Assets::default();
+        let owner = "main";
+        let original = images
+            .store(RgbaImage::new(2, 2), &[owner.to_string()])
+            .unwrap();
+        assert!(images.has_unsaved(owner));
+        images.mark_saved(&original);
+        assert!(!images.has_unsaved(owner));
+
+        let plan = images
+            .plan_edit(
+                &original,
+                owner,
+                EditChange::Apply {
+                    operation: Operation::Mosaic {
+                        bounds: ImageRect {
+                            x: 0,
+                            y: 0,
+                            width: 2,
+                            height: 2,
+                        },
+                        block_size_px: 2,
+                    },
+                },
+            )
+            .unwrap();
+        let rendered = plan.render().unwrap();
+        let edited = images.apply_edit(&original, owner, plan, rendered).unwrap();
+        images.mark_saved(&original);
+        assert!(images.has_unsaved(owner));
+        images.mark_saved(&edited);
+        assert!(!images.has_unsaved(owner));
+    }
 
     #[test]
     fn retained_version_is_owned_independently() {

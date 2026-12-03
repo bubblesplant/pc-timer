@@ -9,35 +9,24 @@ import type {
   Point,
   Rect,
 } from '../toolbox/toolboxApi'
-import {
-  computed,
-  nextTick,
-  onMounted,
-  onUnmounted,
-  ref,
-  shallowRef,
-  useTemplateRef,
-  watch,
-} from 'vue'
+import type { ScrollAxis } from './captureMedia'
+import { computed, onMounted, onUnmounted, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { readImageUrl, sameImage, toolboxError, toolboxRequest } from '../toolbox/toolboxApi'
 import ToolboxIcon from '../toolbox/ToolboxIcon.vue'
-import {
-  annotationBounds,
-  hitAnnotation,
-  resizeAnnotationBounds,
-  resizeAnnotationPath,
-  resizeArrowEnd,
-  wheelSizedLength,
-} from './annotationGeometry'
+import { annotationBounds, hitAnnotation, textAnnotationOrigin } from './annotationGeometry'
 import AnnotationOptions from './AnnotationOptions.vue'
 import AnnotationPreview from './AnnotationPreview.vue'
-import { clamp, clientToImage, positionToolbar, rectBetween } from './geometry'
+import AnnotationTextInput from './AnnotationTextInput.vue'
+import CaptureSelectionActions from './CaptureSelectionActions.vue'
+import { clientToImage, rectBetween } from './geometry'
 import MosaicPreview from './MosaicPreview.vue'
 import OcrPanel from './OcrPanel.vue'
 import { useAnnotationBackdrop } from './useAnnotationBackdrop'
 import { useAnnotationSizing } from './useAnnotationSizing'
 import { useImageJob } from './useImageJob'
-import { usePngPreview } from './usePngPreview'
+import { useImageViewport } from './useImageViewport'
+import { decodePngPreview, usePngPreview } from './usePngPreview'
+import { useZoomedImagePreview } from './useZoomedImagePreview'
 
 type Tool = Exclude<Annotation['kind'], 'mosaicBrush'>
 type OutputAction = 'copyImage' | 'saveImage'
@@ -48,14 +37,22 @@ interface Gesture {
   start: Point
   end: Point
   points: Point[]
-  sizeOffset: Point
-  lengthOffset?: number
-  pathScale?: number
 }
 
 interface SelectedAnnotation {
   index: number
   operation: Annotation
+}
+
+interface TextDraft {
+  position: Point
+  index: number | null
+}
+
+interface ImagePreview {
+  image: ImageRef
+  element: HTMLImageElement
+  marks: Annotation[]
 }
 
 const props = withDefaults(
@@ -67,6 +64,7 @@ const props = withDefaults(
     ocrUnavailable?: string
     pngSupported?: boolean
     finishing?: boolean
+    longshotUnavailable?: string
   }>(),
   { languages: () => [], pngSupported: true },
 )
@@ -75,6 +73,8 @@ const emit = defineEmits<{
   edit: [image: ImageRef]
   finish: [image: ImageRef]
   close: []
+  longshot: [axis: ScrollAxis]
+  record: []
 }>()
 
 const tools = [
@@ -88,21 +88,28 @@ const tools = [
 const activeTool = ref<Tool | null>(null)
 const color = ref('#7746c6')
 const mosaicMode = ref<'brush' | 'rectangle'>('brush')
-const { strokeWidth, fontSize, brushWidth, blockSize, resizeWithWheel, readWheel } =
+const { strokeWidth, fontSize, brushWidth, blockSize, adjustSize, readWheel } =
   useAnnotationSizing()
-const { url: imageUrl, replace: replaceImageUrl } = usePngPreview()
-const imageElement = useTemplateRef<HTMLImageElement>('image')
+const { replace: replaceImageUrl } = usePngPreview()
+const displayed = shallowRef<ImagePreview | null>(null)
+const imageLayer = useTemplateRef<HTMLElement>('image-layer')
+const editorStage = useTemplateRef<HTMLElement>('editor-stage')
 const editorSurface = useTemplateRef<HTMLElement>('editor-surface')
-const surfaceWidth = ref(0)
 const loading = ref(false)
-const editing = ref(false)
+const previewFailed = ref(false)
+const previewAttempt = ref(0)
+const editing = shallowRef<EditChange | null>(null)
 const operation = ref<'ocr' | 'copyImage' | 'saveImage' | 'pin' | 'text' | null>(null)
 const error = ref('')
 const notice = ref('')
 const gesture = shallowRef<Gesture | null>(null)
-const annotations = shallowRef<Annotation[]>([])
+const annotations = computed(() => displayed.value?.marks ?? [])
 const selectedIndex = ref<number | null>(null)
-const cleanImage = useAnnotationBackdrop(() => props.image, selectedIndex)
+const {
+  element: cleanImage,
+  failed: backdropFailed,
+  retry: retryBackdrop,
+} = useAnnotationBackdrop(() => displayed.value?.image ?? null, selectedIndex)
 const replacement = shallowRef<SelectedAnnotation | null>(null)
 const selected = computed(() =>
   selectedIndex.value === null
@@ -110,20 +117,28 @@ const selected = computed(() =>
     : (replacement.value?.operation ?? annotations.value[selectedIndex.value]),
 )
 const selectedBounds = computed(() => selected.value && annotationBounds(selected.value))
+const textDraft = shallowRef<TextDraft | null>(null)
+const textValue = ref('')
+const textComposing = ref(false)
+const editingExistingText = computed(() => textDraft.value && textDraft.value.index !== null)
+const waitingForText = computed(() => Boolean(editingExistingText.value && !cleanImage.value))
 const showCleanImage = computed(() =>
-  Boolean(
-    cleanImage.value && (replacement.value || (selected.value?.kind === 'text' && textPoint.value)),
-  ),
+  Boolean(cleanImage.value && (replacement.value || editingExistingText.value)),
 )
 const optionsTool = computed(() => {
   const tool = selected.value?.kind ?? activeTool.value
   return tool === 'mosaicBrush' ? 'mosaic' : tool
 })
-const textPoint = shallowRef<Point | null>(null)
-const textValue = ref('')
-const textInput = useTemplateRef<HTMLTextAreaElement>('text-input')
 const toolbar = useTemplateRef<HTMLElement>('toolbar')
 const toolbarSize = ref({ width: 0, height: 0 })
+const viewport = useImageViewport({
+  stage: () => editorStage.value,
+  image: () => props.image,
+  anchor: () => props.anchor,
+  workArea: () => props.workArea,
+  toolbarSize: () => toolbarSize.value,
+})
+const { imageRect, apertureStyle, surfaceStyle, toolbarStyle, zoomed, panning } = viewport
 const ocrOpen = ref(false)
 const ocrResult = shallowRef<OcrResult | null>(null)
 const ocrError = ref('')
@@ -132,99 +147,47 @@ const job = useImageJob()
 const jobPending = job.pending
 const cancelling = job.cancelling
 const cancelError = job.cancelError
-const busy = computed(
-  () => loading.value || editing.value || operation.value !== null || Boolean(props.finishing),
+const imageReady = computed(() => sameImage(displayed.value?.image ?? null, props.image))
+const applying = computed(
+  () => editing.value !== null || operation.value !== null || Boolean(props.finishing),
 )
+const busy = computed(() => loading.value || applying.value)
 const stroke = computed(() => ({ color: `${color.value}FF`, widthPx: strokeWidth.value }))
-const textPending = computed(() => Boolean(textPoint.value && textValue.value.trim()))
+const textPending = computed(() =>
+  Boolean(
+    textDraft.value && (waitingForText.value || textComposing.value || textValue.value.trim()),
+  ),
+)
+const recordingDisabled = computed(
+  () => applying.value || Boolean(gesture.value || replacement.value) || textPending.value,
+)
 const actionsDisabled = computed(
-  () =>
-    busy.value ||
-    !imageUrl.value ||
-    Boolean(gesture.value || replacement.value) ||
-    textPending.value,
+  () => recordingDisabled.value || loading.value || !imageReady.value,
 )
-const textDraftStyle = computed(() => {
-  const point = textPoint.value
-  if (!point) return undefined
-  const { widthPx, heightPx } = props.image
-  const rgb = Number.parseInt(color.value.slice(1), 16)
-  const lightness = (rgb >> 16) * 0.299 + ((rgb >> 8) & 255) * 0.587 + (rgb & 255) * 0.114
-  return {
-    '--draft-x': `${(point.x / widthPx) * 100}%`,
-    '--draft-y': `${(point.y / heightPx) * 100}%`,
-    fontSize: `${Math.max(1, (fontSize.value * surfaceWidth.value) / widthPx)}px`,
-    backgroundColor: lightness > 145 ? '#372842ed' : '#fffdfbed',
-    color: color.value,
-  }
-})
 const viewBox = computed(() => `0 0 ${props.image.widthPx} ${props.image.heightPx}`)
-const imageSize = computed(() => ({ width: props.image.widthPx, height: props.image.heightPx }))
-function gestureBounds(current: Gesture, limit: { width: number; height: number }) {
-  const { start, end, sizeOffset } = current
-  const adjusted = (delta: number, offset: number) =>
-    Math.sign(delta) * Math.max(1, Math.abs(delta) + offset)
-  return rectBetween(start, {
-    x: clamp(start.x + adjusted(end.x - start.x, sizeOffset.x), 0, limit.width),
-    y: clamp(start.y + adjusted(end.y - start.y, sizeOffset.y), 0, limit.height),
-  })
-}
 const draftRect = computed(() =>
-  gesture.value ? gestureBounds(gesture.value, imageSize.value) : null,
+  gesture.value?.tool === 'mosaic' ? rectBetween(gesture.value.start, gesture.value.end) : null,
 )
-const dimensions = computed(() => {
-  const shape = selected.value
-  const drawing = gesture.value
-  const bounds =
-    shape?.kind === 'rectangle' || shape?.kind === 'mosaic'
-      ? shape.bounds
-      : drawing?.tool === 'rectangle' || drawing?.tool === 'mosaic'
-        ? draftRect.value
-        : null
-  if (bounds?.width && bounds.height) return `框 ${bounds.width} × ${bounds.height}`
-  const tool = optionsTool.value
-  if (tool === 'text') return `字号 ${fontSize.value} px`
-  const arrow =
-    shape?.kind === 'arrow'
-      ? shape
-      : drawing?.tool === 'arrow'
-        ? { start: insideImage(drawing.start), end: arrowEnd(drawing) }
-        : null
-  if (arrow)
-    return `箭头 ${Math.round(Math.hypot(arrow.end.x - arrow.start.x, arrow.end.y - arrow.start.y))} px`
-  if (tool === 'pen' || tool === 'arrow') return `线宽 ${strokeWidth.value} px`
-  if (tool === 'mosaic')
-    return mosaicMode.value === 'brush'
-      ? `笔刷 ${brushWidth.value} px`
-      : `像素块 ${blockSize.value} px`
-  return `${props.image.widthPx} × ${props.image.heightPx}`
+const sizingKind = computed(() => {
+  const tool = gesture.value?.tool ?? selected.value?.kind ?? activeTool.value
+  return tool === 'mosaic' && mosaicMode.value === 'brush' ? 'mosaicBrush' : tool
 })
-const previewMark = computed<Annotation | null>(() => {
-  if (showCleanImage.value && replacement.value && !textPoint.value)
-    return replacement.value.operation
-  const current = gesture.value
-  if (!current) return null
-  if (current.tool === 'arrow')
-    return {
-      kind: 'arrow',
-      start: insideImage(current.start),
-      end: arrowEnd(current),
-      stroke: stroke.value,
-    }
-  if (current.tool === 'pen')
-    return { kind: 'pen', points: gesturePath(current), stroke: stroke.value }
-  if (current.tool === 'mosaicBrush')
-    return {
-      kind: 'mosaicBrush',
-      points: gesturePath(current),
-      widthPx: brushWidth.value,
-      blockSizePx: blockSize.value,
-    }
-  const bounds = draftRect.value
-  if (!bounds?.width || !bounds.height) return null
-  return current.tool === 'mosaic'
-    ? { kind: 'mosaic', bounds, blockSizePx: blockSize.value }
-    : { kind: 'rectangle', bounds, stroke: stroke.value }
+const dimensions = computed(() => {
+  const tool = sizingKind.value
+  if (tool === 'text') return `字号 ${fontSize.value} px`
+  if (tool === 'mosaicBrush') return `笔刷 ${brushWidth.value} px`
+  if (tool === 'mosaic') return `像素块 ${blockSize.value} px`
+  if (tool) return `线宽 ${strokeWidth.value} px`
+  const size = `${props.image.widthPx} × ${props.image.heightPx}`
+  if (!zoomed.value) return size
+  const scale = (imageRect.value.width * window.devicePixelRatio) / props.image.widthPx
+  return `${size} · ${Math.max(1, Math.round(scale * 100))}%`
+})
+const previewMark = computed(() => {
+  if (textDraft.value) return null
+  if (showCleanImage.value && replacement.value) return replacement.value.operation
+  if (editing.value?.kind === 'apply') return editing.value.operation
+  return gesture.value && gestureAnnotation(gesture.value)
 })
 const vectorDraft = computed(() => {
   const mark = previewMark.value
@@ -243,33 +206,30 @@ const mosaicDraft = computed(() => {
     return { kind: 'rectangle' as const, bounds: mark.bounds, blockSizePx: mark.blockSizePx }
   return null
 })
-const mosaicSource = computed(() => (showCleanImage.value ? cleanImage.value : imageElement.value))
-const surfaceStyle = computed(() => {
-  const anchor = props.anchor
-  if (anchor)
-    return {
-      left: `${anchor.x}px`,
-      top: `${anchor.y}px`,
-      width: `${anchor.width}px`,
-      height: `${anchor.height}px`,
-    }
-  const { widthPx, heightPx } = props.image
-  return {
-    aspectRatio: `${widthPx} / ${heightPx}`,
-    width: `min(100%, ${Math.max(widthPx, 200)}px, ${(38 * widthPx) / heightPx}vh)`,
-  }
-})
-
-const toolbarStyle = computed(() => {
-  if (!props.anchor || !props.workArea) return undefined
-  const { x, y } = positionToolbar(props.anchor, props.workArea, toolbarSize.value)
-  return { left: `${x}px`, top: `${y}px`, maxWidth: `${Math.max(1, props.workArea.width - 16)}px` }
-})
+const previewSource = computed(() =>
+  showCleanImage.value ? cleanImage.value : (displayed.value?.element ?? null),
+)
+const detailedPreview = useZoomedImagePreview(
+  () => displayed.value,
+  () => {
+    const current = displayed.value
+    if (!zoomed.value || !imageReady.value || !current) return false
+    const { width, height } = imageRect.value
+    const previewEdge = Math.max(current.element.naturalWidth, current.element.naturalHeight)
+    const imageEdge = Math.max(current.image.widthPx, current.image.heightPx)
+    return (
+      previewEdge < imageEdge && Math.max(width, height) * window.devicePixelRatio > previewEdge
+    )
+  },
+)
+const displaySource = computed(() =>
+  showCleanImage.value ? cleanImage.value : (detailedPreview.value ?? previewSource.value),
+)
 
 const activity = computed(() => {
   if (props.finishing) return '正在结束截图…'
-  if (loading.value) return '正在加载成图…'
-  if (editing.value) return '正在更新标注…'
+  if (loading.value && !displayed.value) return '正在加载成图…'
+  if (waitingForText.value) return '正在打开原文字…'
   if (operation.value === 'ocr') return '正在本地识字…'
   if (operation.value === 'copyImage') return '正在复制图片…'
   if (operation.value === 'saveImage') return '正在保存图片…'
@@ -287,67 +247,79 @@ function isCurrent(image: ImageRef) {
 }
 
 watch(
-  [() => props.image.assetId, () => props.image.revision],
+  [() => props.image.assetId, () => props.image.revision, previewAttempt],
   async (identity, previous, cleanup) => {
     const image = props.image
+    let unusedUrl = ''
     let outdated = false
     cleanup(() => {
       outdated = true
     })
     loading.value = true
+    previewFailed.value = false
     if (identity[0] !== previous[0]) {
       if (newSelection && !sameImage(newSelection.image, image)) newSelection = undefined
       replaceImageUrl()
-      annotations.value = []
+      displayed.value = null
+      editing.value = null
+      replacement.value = null
+      clearTextDraft()
       selectedIndex.value = null
     }
     gesture.value = null
-    textPoint.value = null
     ocrResult.value = null
     ocrError.value = ''
     error.value = ''
     notice.value = ''
     highlights.value = []
     try {
-      const url = await readImageUrl(image, 'preview', 1920)
-      replaceImageUrl(url, !outdated)
+      const element = await readImageUrl(image, 'preview', 1920).then(decodePngPreview)
+      unusedUrl = element.src
       if (outdated) return
       const marks = await toolboxRequest<Annotation[]>('image_annotations', { image })
-      if (!outdated) {
-        annotations.value = marks
-        if (newSelection && sameImage(newSelection.image, image)) {
-          if (marks[newSelection.index]) selectedIndex.value = newSelection.index
-          newSelection = undefined
-        }
-        if (selectedIndex.value !== null && !marks[selectedIndex.value]) selectedIndex.value = null
+      if (outdated) return
+      replaceImageUrl(element.src)
+      unusedUrl = ''
+      displayed.value = { image, element, marks }
+      if (newSelection && sameImage(newSelection.image, image)) {
+        selectedIndex.value = marks[newSelection.index] ? newSelection.index : null
+        newSelection = undefined
+      } else if (
+        editing.value?.kind !== 'replace' ||
+        (selectedIndex.value !== null && !marks[selectedIndex.value])
+      ) {
+        selectedIndex.value = null
       }
     } catch (failure) {
       if (!outdated) {
-        newSelection = undefined
-        replaceImageUrl()
-        error.value = toolboxError(failure, '无法打开这一版成图。请重新截图。')
+        previewFailed.value = true
+        error.value = toolboxError(failure, '无法读取最新成图，请重试。')
       }
     } finally {
+      if (unusedUrl) replaceImageUrl(unusedUrl, false)
       if (!outdated) {
         replacement.value = null
+        editing.value = null
+        clearTextDraft()
         loading.value = false
+        updateSelectedOptions()
       }
     }
   },
   { immediate: true },
 )
 
+watch(backdropFailed, (failed) => {
+  if (!failed || !waitingForText.value) return
+  clearTextDraft()
+  error.value = '无法打开原文字，请重新点击这段文字重试。'
+})
+
 watch(
-  editorSurface,
-  (element, _old, cleanup) => {
-    if (!element) return
-    const measure = () => {
-      surfaceWidth.value = element.getBoundingClientRect().width
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    cleanup(() => observer.disconnect())
+  [displaySource, imageLayer],
+  ([source, layer]) => {
+    if (source) layer?.replaceChildren(source)
+    else layer?.replaceChildren()
   },
   { flush: 'post' },
 )
@@ -370,8 +342,8 @@ watch(
 function chooseTool(tool: Tool) {
   selectedIndex.value = null
   activeTool.value = activeTool.value === tool ? null : tool
-  textPoint.value = null
-  notice.value = activeTool.value === 'text' ? '在图上点一下，原位输入文字。' : ''
+  clearTextDraft()
+  notice.value = ''
   error.value = ''
   if (activeTool.value) ocrOpen.value = false
 }
@@ -379,9 +351,9 @@ function chooseTool(tool: Tool) {
 function chooseSelection() {
   activeTool.value = null
   selectedIndex.value = null
-  textPoint.value = null
+  clearTextDraft()
   ocrOpen.value = false
-  notice.value = '点击已有标注即可修改。'
+  notice.value = '滚轮缩放，放大后拖动查看；点击标注可修改。'
 }
 
 function changeMosaicMode(mode: 'brush' | 'rectangle') {
@@ -409,7 +381,7 @@ function pickAnnotation(index: number) {
     strokeWidth.value = mark.stroke.widthPx
   }
   selectedIndex.value = index
-  notice.value = mark.kind === 'text' ? '双击文字改内容 · 滚轮调字号' : ''
+  notice.value = ''
 }
 
 function queueReplacement(mark: Annotation) {
@@ -423,9 +395,9 @@ function queueReplacement(mark: Annotation) {
   }, 280)
 }
 
-watch([color, fontSize, strokeWidth, blockSize, brushWidth], () => {
+function updateSelectedOptions() {
   const mark = selected.value
-  if (!mark || textPoint.value || busy.value) return
+  if (!mark || textDraft.value || busy.value || !imageReady.value) return
   if (mark.kind === 'text') {
     if (color.value !== mark.color.slice(0, 7) || fontSize.value !== mark.fontSizePx)
       queueReplacement({
@@ -448,164 +420,44 @@ watch([color, fontSize, strokeWidth, blockSize, brushWidth], () => {
       stroke: { ...stroke.value, color: `${color.value}${mark.stroke.color.slice(7)}` },
     })
   }
-})
+}
 
-function handleSizeWheel(event: WheelEvent) {
-  const tool = optionsTool.value
-  if (!tool || busy.value || !imageUrl.value) return
+watch([color, fontSize, strokeWidth, blockSize, brushWidth], updateSelectedOptions)
+
+function handleWheel(event: WheelEvent) {
+  if (!displayed.value) return
   const target = event.target
-  const drawing = gesture.value
-  const surface = editorSurface.value?.getBoundingClientRect()
-  const overImage =
-    surface &&
-    event.clientX >= surface.left &&
-    event.clientX < surface.right &&
-    event.clientY >= surface.top &&
-    event.clientY < surface.bottom
+  const surface = editorSurface.value
+  const overImage = target instanceof Node && surface?.contains(target)
+  const kind = sizingKind.value
+  if (!kind) {
+    if (overImage && imageReady.value) viewport.zoom(event)
+    return
+  }
   const overOptions =
     target instanceof Element &&
     Boolean(target.closest('.annotation-options')) &&
     toolbar.value?.contains(target)
-  if (
-    !overImage &&
-    !drawing &&
-    !textPoint.value &&
-    target instanceof Element &&
-    target.closest('input')
-  )
-    return
-  if (!overImage && !overOptions && !drawing && !textPoint.value) return
-  if (event.ctrlKey || (!event.deltaY && !event.shiftKey)) return
-  if (
-    !selected.value &&
-    !drawing &&
-    !textPoint.value &&
-    surface &&
-    overImage &&
-    !event.shiftKey &&
-    Math.abs(event.deltaY) > Math.abs(event.deltaX)
-  ) {
-    const point = imagePoint({ x: event.clientX, y: event.clientY }, surface)
-    const kind = tool === 'mosaic' && mosaicMode.value === 'brush' ? 'mosaicBrush' : tool
-    const index = annotationAt(point, surface, kind)
+  if (!overImage && !overOptions && !gesture.value) return
+
+  const setting =
+    kind === 'text'
+      ? 'fontSize'
+      : kind === 'mosaicBrush'
+        ? 'brushWidth'
+        : kind === 'mosaic'
+          ? 'blockSize'
+          : 'strokeWidth'
+  const direction = readWheel(event, setting)
+  const savingSelection = editing.value?.kind === 'replace' && !textDraft.value
+  if (!direction || (!savingSelection && (busy.value || !imageReady.value))) return
+  if (overImage && surface && !selected.value && !gesture.value && !textDraft.value) {
+    const bounds = surface.getBoundingClientRect()
+    const point = imagePoint({ x: event.clientX, y: event.clientY }, bounds)
+    const index = annotationAt(point, bounds, kind)
     if (index >= 0) pickAnnotation(index)
   }
-  const mark = selected.value
-  const kind = drawing?.tool ?? mark?.kind
-  if (event.shiftKey) {
-    if (kind === 'rectangle' || kind === 'arrow' || kind === 'pen')
-      resizeWithWheel(event, 'strokeWidth', true)
-    else if (kind === 'mosaic') resizeWithWheel(event, 'blockSize', true)
-    else if (kind === 'mosaicBrush') resizeWithWheel(event, 'brushWidth', true)
-    return
-  }
-  if (kind === 'arrow') {
-    resizeArrowWithWheel(event)
-    return
-  }
-  if (kind === 'pen' || kind === 'mosaicBrush') {
-    resizePathWithWheel(event)
-    return
-  }
-  if (drawing?.tool === 'rectangle' || drawing?.tool === 'mosaic') {
-    const direction = readWheel(event, 'drawingBounds')
-    const bounds = draftRect.value
-    if (direction && bounds?.width && bounds.height) {
-      const raw = rectBetween(drawing.start, drawing.end)
-      const next = {
-        ...drawing,
-        sizeOffset: {
-          x: wheelSizedLength(bounds.width, direction) - raw.width,
-          y: wheelSizedLength(bounds.height, direction) - raw.height,
-        },
-      }
-      const resized = gestureBounds(next, imageSize.value)
-      gesture.value = {
-        ...next,
-        sizeOffset: { x: resized.width - raw.width, y: resized.height - raw.height },
-      }
-    }
-    return
-  }
-  if (mark?.kind === 'rectangle' || mark?.kind === 'mosaic') {
-    const direction = readWheel(event, 'selectedBounds')
-    if (direction) {
-      const bounds = resizeAnnotationBounds(mark.bounds, direction, imageSize.value)
-      if (bounds.width !== mark.bounds.width || bounds.height !== mark.bounds.height)
-        queueReplacement({ ...mark, bounds })
-    }
-    return
-  }
-
-  if (textPoint.value || mark?.kind === 'text') resizeWithWheel(event, 'fontSize')
-}
-
-function gesturePath(drawing: Gesture, points = drawing.points) {
-  return resizeAnnotationPath(points, drawing.pathScale ?? 1, imageSize.value, points[0]).points
-}
-
-function resizePathWithWheel(event: WheelEvent) {
-  const drawing = gesture.value
-  const mark = selected.value
-  const direction = readWheel(event, drawing ? 'drawingPath' : 'selectedPath')
-  if (!direction) return
-  const step = 1.125 ** direction
-  if (drawing) {
-    const { factor } = resizeAnnotationPath(
-      drawing.points,
-      (drawing.pathScale ?? 1) * step,
-      imageSize.value,
-      drawing.points[0],
-    )
-    gesture.value = { ...drawing, pathScale: factor }
-  } else if (mark?.kind === 'pen' || mark?.kind === 'mosaicBrush') {
-    const { points } = resizeAnnotationPath(mark.points, step, imageSize.value)
-    if (
-      points.some(
-        (point, index) => point.x !== mark.points[index]?.x || point.y !== mark.points[index]?.y,
-      )
-    )
-      queueReplacement({ ...mark, points })
-  }
-}
-
-function arrowEnd(arrow: Gesture, end = arrow.end) {
-  return resizeArrowEnd(
-    insideImage(arrow.start),
-    insideImage(end),
-    arrow.lengthOffset ?? 0,
-    imageSize.value,
-  )
-}
-
-function resizeArrowWithWheel(event: WheelEvent) {
-  const direction = readWheel(event, 'arrowLength')
-  if (!direction) return
-  const drawing = gesture.value
-  const mark = selected.value
-  if (drawing?.tool === 'arrow') {
-    const start = insideImage(drawing.start)
-    const pointer = insideImage(drawing.end)
-    const end = arrowEnd(drawing)
-    const raw = Math.hypot(pointer.x - start.x, pointer.y - start.y)
-    const length = Math.hypot(end.x - start.x, end.y - start.y)
-    if (!raw || !length) return
-    const next = { ...drawing, lengthOffset: wheelSizedLength(length, direction) - raw }
-    const resized = arrowEnd(next)
-    gesture.value = {
-      ...next,
-      lengthOffset: Math.hypot(resized.x - start.x, resized.y - start.y) - raw,
-    }
-  } else if (mark?.kind === 'arrow') {
-    const length = Math.hypot(mark.end.x - mark.start.x, mark.end.y - mark.start.y)
-    const end = resizeArrowEnd(
-      mark.start,
-      mark.end,
-      wheelSizedLength(length, direction) - length,
-      imageSize.value,
-    )
-    if (end.x !== mark.end.x || end.y !== mark.end.y) queueReplacement({ ...mark, end })
-  }
+  adjustSize(setting, direction)
 }
 
 function imagePoint(client: Point, bounds: Rect) {
@@ -648,36 +500,43 @@ function appendPoint(points: Point[], next: Point) {
 
 function beginDrag(event: PointerEvent) {
   const tool = activeTool.value
-  if (busy.value || !imageUrl.value || event.button !== 0 || gesture.value || replacement.value)
+  if (busy.value || !imageReady.value || event.button !== 0 || gesture.value || replacement.value)
     return
   const point = pointerPoint(event)
+  const bounds = (event.currentTarget as SVGElement).getBoundingClientRect()
+  if (textDraft.value) {
+    event.preventDefault()
+    finishText()
+    return
+  }
   if (!tool) {
-    if (ocrOpen.value) return
-    if (textPoint.value) {
-      placeText()
+    if (viewport.beginPan(event)) {
+      event.preventDefault()
       return
     }
-    pickAnnotation(annotationAt(point, (event.currentTarget as SVGElement).getBoundingClientRect()))
+    if (ocrOpen.value) return
+    pickAnnotation(annotationAt(point, bounds))
     event.preventDefault()
     return
   }
   if (tool === 'text') {
     event.preventDefault()
-    if (textPending.value) {
-      placeText()
-      return
-    }
-    const mark = selected.value
-    if (mark?.kind === 'text' && hitAnnotation(mark, point, 0)) {
+    const index = annotationAt(point, bounds, 'text')
+    if (index >= 0) {
+      pickAnnotation(index)
       editSelectedText()
       return
     }
     selectedIndex.value = null
-    textValue.value = ''
-    textPoint.value = insideImage(point)
-    notice.value = ''
-    error.value = ''
-    void nextTick(() => textInput.value?.focus({ preventScroll: true }))
+    startText(
+      textAnnotationOrigin(
+        point,
+        { width: props.image.widthPx, height: props.image.heightPx },
+        fontSize.value,
+      ),
+      null,
+      '',
+    )
     return
   }
   selectedIndex.value = null
@@ -688,7 +547,6 @@ function beginDrag(event: PointerEvent) {
     start: point,
     end: point,
     points: [insideImage(point)],
-    sizeOffset: { x: 0, y: 0 },
   }
   const surface = event.currentTarget as SVGElement
   surface.setPointerCapture(event.pointerId)
@@ -696,6 +554,7 @@ function beginDrag(event: PointerEvent) {
 }
 
 function moveDrag(event: PointerEvent) {
+  if (viewport.movePan(event)) return
   const current = gesture.value
   if (!current || event.pointerId !== current.pointerId) return
   const end = pointerPoint(event)
@@ -708,106 +567,111 @@ function moveDrag(event: PointerEvent) {
 }
 
 function completeDrag(event: PointerEvent) {
+  const browsing = viewport.completePan(event)
+  if (browsing) {
+    if (browsing === 'clicked' && !ocrOpen.value) {
+      const bounds = (event.currentTarget as SVGElement).getBoundingClientRect()
+      pickAnnotation(annotationAt(pointerPoint(event), bounds))
+    }
+    return
+  }
   const current = gesture.value
   if (!current || event.pointerId !== current.pointerId) return
+  moveDrag(event)
+  const operation = gestureAnnotation(gesture.value ?? current)
   gesture.value = null
-  const end = pointerPoint(event)
-  const bounds = gestureBounds({ ...current, end }, imageSize.value)
-  if (current.tool === 'arrow' && (bounds.width || bounds.height)) {
-    void apply({
-      kind: 'apply',
-      operation: {
-        kind: 'arrow',
-        start: insideImage(current.start),
-        end: arrowEnd(current, end),
-        stroke: stroke.value,
-      },
-    })
-  } else if (current.tool === 'pen' || current.tool === 'mosaicBrush') {
-    const rawPoints = appendPoint(current.points, insideImage(end))
-    if (rawPoints.length < 2) return
-    const points = gesturePath(current, rawPoints)
-    const annotation: Annotation =
-      current.tool === 'pen'
-        ? { kind: 'pen', points, stroke: stroke.value }
-        : { kind: 'mosaicBrush', points, widthPx: brushWidth.value, blockSizePx: blockSize.value }
-    void apply({ kind: 'apply', operation: annotation })
-  } else if (current.tool === 'rectangle' && bounds.width && bounds.height) {
-    void apply({ kind: 'apply', operation: { kind: 'rectangle', bounds, stroke: stroke.value } })
-  } else if (current.tool === 'mosaic' && bounds.width && bounds.height) {
-    void apply({
-      kind: 'apply',
-      operation: { kind: 'mosaic', bounds, blockSizePx: blockSize.value },
-    })
+  if (operation) void apply({ kind: 'apply', operation })
+}
+
+function gestureAnnotation(current: Gesture): Annotation | null {
+  const { tool, points } = current
+  if (tool === 'arrow') {
+    const start = insideImage(current.start)
+    const end = insideImage(current.end)
+    if (start.x === end.x && start.y === end.y) return null
+    return { kind: 'arrow', start, end, stroke: stroke.value }
   }
+  if (tool === 'pen' || tool === 'mosaicBrush') {
+    if (points.length < 2) return null
+    return tool === 'pen'
+      ? { kind: 'pen', points, stroke: stroke.value }
+      : { kind: 'mosaicBrush', points, widthPx: brushWidth.value, blockSizePx: blockSize.value }
+  }
+  const bounds = rectBetween(current.start, current.end)
+  if (!bounds.width || !bounds.height) return null
+  return tool === 'mosaic'
+    ? { kind: 'mosaic', bounds, blockSizePx: blockSize.value }
+    : { kind: 'rectangle', bounds, stroke: stroke.value }
 }
 
 function cancelDrag(event: PointerEvent) {
+  if (viewport.cancelPan(event)) return
   if (gesture.value?.pointerId === event.pointerId) gesture.value = null
 }
 
-function placeText() {
-  const field = textInput.value
-  const surface = field?.parentElement
-  if (!textPending.value || !field || !surface || busy.value) return
-  const mark = selected.value
-  if (mark?.kind === 'text' && selectedIndex.value !== null) {
-    const change: SelectedAnnotation = {
-      index: selectedIndex.value,
-      operation: {
-        ...mark,
-        text: textValue.value,
-        color: `${color.value}${mark.color.slice(7)}`,
-        fontSizePx: fontSize.value,
-      },
-    }
-    replacement.value = change
-    void apply({ kind: 'replace', ...change })
+function startText(position: Point, index: number | null, text: string) {
+  textComposing.value = false
+  textValue.value = text
+  textDraft.value = { position, index }
+  notice.value = ''
+  error.value = ''
+}
+
+function clearTextDraft() {
+  textDraft.value = null
+  textComposing.value = false
+  textValue.value = ''
+}
+
+function finishText() {
+  const draft = textDraft.value
+  if (!draft || textComposing.value || busy.value || !imageReady.value) return
+  if (waitingForText.value) {
+    clearTextDraft()
     return
   }
-  const { left, top } = field.getBoundingClientRect()
-  const position = insideImage(imagePoint({ x: left, y: top }, surface.getBoundingClientRect()))
-  void apply({
-    kind: 'apply',
-    operation: {
-      kind: 'text',
-      position,
-      text: textValue.value,
-      color: stroke.value.color,
-      fontSizePx: fontSize.value,
-    },
-  })
+  const original = draft.index === null ? undefined : annotations.value[draft.index]
+  const operation: Annotation = {
+    kind: 'text',
+    position: draft.position,
+    text: textValue.value,
+    color: `${color.value}${original?.kind === 'text' ? original.color.slice(7) : 'FF'}`,
+    fontSizePx: fontSize.value,
+  }
+  if (
+    !operation.text.trim() ||
+    (original?.kind === 'text' &&
+      operation.text === original.text &&
+      operation.color === original.color &&
+      operation.fontSizePx === original.fontSizePx)
+  ) {
+    clearTextDraft()
+    if (draft.index !== null) pickAnnotation(draft.index)
+    return
+  }
+  if (draft.index === null) void apply({ kind: 'apply', operation })
+  else void apply({ kind: 'replace', index: draft.index, operation })
 }
 
 function editSelectedText() {
   const mark = selected.value
-  if (mark?.kind !== 'text' || busy.value || replacement.value) return
-  textPoint.value = mark.position
-  textValue.value = mark.text
-  void nextTick(() => {
-    textInput.value?.focus({ preventScroll: true })
-    textInput.value?.select()
-  })
-}
-
-function handleTextKey(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
-  event.preventDefault()
-  placeText()
+  const index = selectedIndex.value
+  if (mark?.kind !== 'text' || index === null || busy.value || replacement.value || textDraft.value)
+    return
+  if (backdropFailed.value) retryBackdrop()
+  startText(mark.position, index, mark.text)
 }
 
 async function apply(change: EditChange) {
-  if (busy.value || !imageUrl.value || (replacement.value && change.kind !== 'replace')) return
+  if (busy.value || !imageReady.value || (replacement.value && change.kind !== 'replace')) return
   const image = props.image
   error.value = ''
   notice.value = ''
-  editing.value = true
+  editing.value = change
   let updatedPreview = false
   try {
     const updated = await toolboxRequest<ImageRef>('image_edit', { image, change })
-    if (isCurrent(image)) {
-      textPoint.value = null
-      if (change.kind !== 'replace') selectedIndex.value = null
+    if (isCurrent(image) && editing.value === change) {
       newSelection =
         change.kind === 'apply' ? { image: updated, index: annotations.value.length } : undefined
       updatedPreview = true
@@ -816,15 +680,16 @@ async function apply(change: EditChange) {
   } catch (failure) {
     if (isCurrent(image)) error.value = toolboxError(failure, '无法应用标注，请重试。')
   } finally {
-    if (mounted) {
-      if (!updatedPreview) replacement.value = null
-      editing.value = false
+    if (mounted && editing.value === change && !updatedPreview) {
+      editing.value = null
+      replacement.value = null
+      if (selectedIndex.value !== null && !textDraft.value) pickAnnotation(selectedIndex.value)
     }
   }
 }
 
 async function output(action: OutputAction) {
-  if (busy.value || !imageUrl.value || !props.pngSupported) return
+  if (busy.value || !imageReady.value || !props.pngSupported) return
   const image = props.image
   error.value = ''
   notice.value = ''
@@ -855,7 +720,7 @@ async function output(action: OutputAction) {
 }
 
 async function createPin() {
-  if (busy.value || !imageUrl.value) return
+  if (busy.value || !imageReady.value) return
   const image = props.image
   error.value = ''
   notice.value = ''
@@ -876,10 +741,10 @@ async function createPin() {
 }
 
 function openOcr() {
-  if (busy.value || !imageUrl.value) return
+  if (busy.value || !imageReady.value) return
   activeTool.value = null
   selectedIndex.value = null
-  textPoint.value = null
+  clearTextDraft()
   ocrOpen.value = true
   if (!ocrResult.value && props.languages.length) {
     void scan(
@@ -932,14 +797,22 @@ async function copyText(text: string) {
 }
 
 function handleKey(event: KeyboardEvent) {
-  if (event.isComposing) return
+  if (event.defaultPrevented || event.isComposing || textComposing.value || event.keyCode === 229)
+    return
+  const target = event.target
   if (event.key === 'Escape') {
-    if (textPoint.value) {
-      if (!editing.value) {
-        textPoint.value = null
-        if (selectedIndex.value !== null) pickAnnotation(selectedIndex.value)
-      }
-    } else if (gesture.value) gesture.value = null
+    if (viewport.cancelPan()) {
+      event.preventDefault()
+      return
+    }
+    if (
+      textDraft.value &&
+      target instanceof HTMLElement &&
+      target.matches('.annotation-options :is(input, select)')
+    )
+      return
+    if (textDraft.value) finishText()
+    else if (gesture.value) gesture.value = null
     else if (replacement.value) return
     else if (selectedIndex.value !== null) selectedIndex.value = null
     else if (ocrOpen.value) closeOcr()
@@ -950,8 +823,7 @@ function handleKey(event: KeyboardEvent) {
   }
   if (
     textPending.value ||
-    (event.target instanceof HTMLElement &&
-      event.target.matches('input, textarea, select, [contenteditable]'))
+    (target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable]'))
   )
     return
   if (event.ctrlKey && event.key.toLowerCase() === 'z') {
@@ -963,103 +835,98 @@ function handleKey(event: KeyboardEvent) {
 onMounted(() => {
   mounted = true
   window.addEventListener('keydown', handleKey)
-  window.addEventListener('wheel', handleSizeWheel, { capture: true, passive: false })
+  window.addEventListener('wheel', handleWheel, { capture: true, passive: false })
 })
 
 onUnmounted(() => {
   mounted = false
   window.clearTimeout(replacementTimer)
   window.removeEventListener('keydown', handleKey)
-  window.removeEventListener('wheel', handleSizeWheel, true)
+  window.removeEventListener('wheel', handleWheel, true)
 })
 </script>
 
 <template>
   <section class="toolbox-editor" :class="{ 'is-overlay-editor': anchor }" aria-label="截图标注">
-    <div class="editor-stage" :aria-busy="loading">
-      <div ref="editor-surface" class="editor-surface" :style="surfaceStyle">
-        <img
-          v-if="imageUrl"
-          v-show="!showCleanImage"
-          ref="image"
-          :src="imageUrl"
-          alt="当前成图"
-          draggable="false"
-        />
-        <img
-          v-if="showCleanImage && cleanImage"
-          :src="cleanImage.src"
-          alt="当前标注预览"
-          draggable="false"
-        />
-        <AnnotationPreview v-if="vectorDraft" :mark="vectorDraft" :view-box="viewBox" />
-        <MosaicPreview
-          v-if="mosaicSource && mosaicDraft"
-          :source="mosaicSource"
-          :image-width="image.widthPx"
-          :image-height="image.heightPx"
-          :draft="mosaicDraft"
-          :block-size-px="mosaicDraft.blockSizePx"
-        />
-        <svg
-          v-if="imageUrl"
-          class="editor-markup"
-          :class="{ 'is-drawing': activeTool, 'is-text': activeTool === 'text' }"
-          :viewBox="viewBox"
-          preserveAspectRatio="none"
-          aria-hidden="true"
-          @pointerdown="beginDrag"
-          @pointermove="moveDrag"
-          @pointerup="completeDrag"
-          @pointercancel="cancelDrag"
-          @lostpointercapture="cancelDrag"
-          @dblclick="editSelectedText"
-        >
-          <rect
-            v-for="word in highlights"
-            :key="word.id"
-            :x="word.rect.x"
-            :y="word.rect.y"
-            :width="word.rect.width"
-            :height="word.rect.height"
-            class="ocr-word"
+    <div
+      ref="editor-stage"
+      class="editor-stage"
+      :aria-busy="loading || editing !== null || waitingForText"
+    >
+      <div class="editor-aperture" :style="apertureStyle">
+        <div ref="editor-surface" class="editor-surface" :style="surfaceStyle">
+          <div ref="image-layer" class="editor-image-layer" role="img" aria-label="当前成图" />
+          <AnnotationPreview v-if="vectorDraft" :mark="vectorDraft" :view-box="viewBox" />
+          <MosaicPreview
+            v-if="previewSource && mosaicDraft"
+            :source="previewSource"
+            :image-width="image.widthPx"
+            :image-height="image.heightPx"
+            :draft="mosaicDraft"
+            :block-size-px="mosaicDraft.blockSizePx"
           />
-          <rect
-            v-if="draftRect && gesture?.tool === 'mosaic'"
-            :x="draftRect.x"
-            :y="draftRect.y"
-            :width="draftRect.width"
-            :height="draftRect.height"
-            fill="none"
-            class="selected-annotation"
-            vector-effect="non-scaling-stroke"
+          <svg
+            v-if="displayed"
+            class="editor-markup"
+            :class="{
+              'is-drawing': activeTool,
+              'is-text': activeTool === 'text',
+              'is-browsable': zoomed && !activeTool,
+              'is-panning': panning,
+            }"
+            :viewBox="viewBox"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+            @pointerdown="beginDrag"
+            @pointermove="moveDrag"
+            @pointerup="completeDrag"
+            @pointercancel="cancelDrag"
+            @lostpointercapture="cancelDrag"
+            @dblclick="editSelectedText"
+          >
+            <rect
+              v-for="word in highlights"
+              :key="word.id"
+              :x="word.rect.x"
+              :y="word.rect.y"
+              :width="word.rect.width"
+              :height="word.rect.height"
+              class="ocr-word"
+            />
+            <rect
+              v-if="draftRect"
+              :x="draftRect.x"
+              :y="draftRect.y"
+              :width="draftRect.width"
+              :height="draftRect.height"
+              fill="none"
+              class="selected-annotation"
+              vector-effect="non-scaling-stroke"
+            />
+            <rect
+              v-if="selectedBounds && !textDraft"
+              :x="selectedBounds.x"
+              :y="selectedBounds.y"
+              :width="selectedBounds.width"
+              :height="selectedBounds.height"
+              class="selected-annotation"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+          <AnnotationTextInput
+            v-if="textDraft && !waitingForText"
+            v-model="textValue"
+            v-model:composing="textComposing"
+            :position="textDraft.position"
+            :image-width="image.widthPx"
+            :image-height="image.heightPx"
+            :surface-width="imageRect.width"
+            :font-size="fontSize"
+            :color="color"
+            :readonly="busy"
           />
-          <rect
-            v-if="selectedBounds && !textPoint"
-            :x="selectedBounds.x"
-            :y="selectedBounds.y"
-            :width="selectedBounds.width"
-            :height="selectedBounds.height"
-            class="selected-annotation"
-            vector-effect="non-scaling-stroke"
-          />
-        </svg>
+        </div>
         <span class="editor-dimensions">{{ dimensions }}</span>
-        <textarea
-          v-if="textPoint"
-          ref="text-input"
-          v-model="textValue"
-          class="editor-text-draft"
-          :style="textDraftStyle"
-          :readonly="busy"
-          rows="1"
-          wrap="off"
-          maxlength="512"
-          spellcheck="false"
-          aria-label="标注文字"
-          placeholder="输入文字"
-          @keydown="handleTextKey"
-        />
       </div>
     </div>
 
@@ -1069,7 +936,7 @@ onUnmounted(() => {
           type="button"
           class="toolbox-button is-icon"
           aria-label="选择已有标注"
-          title="选择已有标注"
+          title="点击选标注，滚轮缩放，放大后拖动查看"
           :aria-pressed="!activeTool && !ocrOpen"
           :disabled="actionsDisabled"
           @click="chooseSelection"
@@ -1110,12 +977,27 @@ onUnmounted(() => {
           <ToolboxIcon name="redo" />
         </button>
       </div>
+      <CaptureSelectionActions
+        v-if="anchor"
+        :disabled="actionsDisabled"
+        :recording-disabled="recordingDisabled"
+        :longshot-unavailable="longshotUnavailable"
+        @longshot="emit('longshot', $event)"
+        @record="emit('record')"
+      />
       <div class="editor-actions" aria-label="成图操作">
         <button type="button" class="toolbox-button" :disabled="actionsDisabled" @click="openOcr">
           识字
         </button>
-        <button type="button" class="toolbox-button" :disabled="actionsDisabled" @click="createPin">
-          贴到桌面
+        <button
+          type="button"
+          class="toolbox-button is-icon"
+          title="贴到桌面"
+          aria-label="贴到桌面"
+          :disabled="actionsDisabled"
+          @click="createPin"
+        >
+          <ToolboxIcon name="pushpin" />
         </button>
         <button
           type="button"
@@ -1150,7 +1032,11 @@ onUnmounted(() => {
           title="取消截图"
           aria-label="取消截图"
           :disabled="
-            editing || operation !== null || finishing || textPending || Boolean(replacement)
+            editing !== null ||
+            operation !== null ||
+            finishing ||
+            textPending ||
+            Boolean(replacement)
           "
           @click="emit('close')"
         >
@@ -1168,13 +1054,22 @@ onUnmounted(() => {
         :tool="optionsTool"
         :selected="Boolean(selected)"
         :drawing-tool="Boolean(activeTool)"
-        :disabled="busy || Boolean(gesture || replacement)"
+        :text-editing="Boolean(textDraft) && !waitingForText"
+        :disabled="busy || !imageReady || waitingForText || Boolean(gesture || replacement)"
         @update:mosaic-mode="changeMosaicMode"
       />
       <div v-if="activity || notice || error || cancelError" class="editor-status">
         <p v-if="error || cancelError" class="toolbox-warning" role="alert">
           {{ error || cancelError }}
         </p>
+        <button
+          v-if="previewFailed"
+          type="button"
+          class="toolbox-button"
+          @click="previewAttempt += 1"
+        >
+          重试读取成图
+        </button>
         <p v-else class="toolbox-muted" role="status">{{ activity || notice }}</p>
         <button
           v-if="jobPending"
@@ -1213,24 +1108,28 @@ onUnmounted(() => {
 }
 
 .editor-stage {
-  display: grid;
-  min-height: clamp(156px, 38vh, 470px);
+  position: relative;
+  height: clamp(156px, calc(38vh + 24px), 494px);
   min-width: 0;
-  place-items: center;
-  padding: 12px;
   overflow: hidden;
   border-radius: 9px;
   background: radial-gradient(ellipse at 48% 25%, #f1ebfc, #e2daee);
 }
 
-.editor-surface {
-  position: relative;
+.editor-aperture {
+  position: absolute;
+  overflow: clip;
   box-shadow:
     0 0 0 1px var(--selection),
     0 4px 16px #45364c30;
 }
 
-.editor-surface img,
+.editor-surface {
+  position: absolute;
+}
+
+.editor-image-layer,
+.editor-image-layer :deep(img),
 .editor-markup {
   position: absolute;
   inset: 0;
@@ -1239,9 +1138,12 @@ onUnmounted(() => {
   height: 100%;
 }
 
-.editor-surface img {
+.editor-image-layer {
   pointer-events: none;
   user-select: none;
+}
+
+.editor-image-layer :deep(img) {
   object-fit: fill;
 }
 
@@ -1258,41 +1160,12 @@ onUnmounted(() => {
   cursor: text;
 }
 
-.editor-text-draft {
-  --draft-left: min(var(--draft-x), max(0px, calc(100% - 132px)));
-  --draft-min-height: max(32px, 1.6em);
-  --draft-top: min(var(--draft-y), max(0px, calc(100% - var(--draft-min-height))));
-
-  position: absolute;
-  z-index: 1;
-  top: var(--draft-top);
-  left: var(--draft-left);
-  field-sizing: content;
-  width: min(260px, calc(100% - var(--draft-left)));
-  min-height: min(100%, var(--draft-min-height));
-  max-height: calc(100% - var(--draft-top));
-  padding: 2px 4px;
-  resize: none;
-  overflow: auto;
-  border: 0;
-  border-radius: 4px;
-  outline: 1px dashed var(--selection);
-  outline-offset: -1px;
-  font-family: 'Microsoft YaHei UI', sans-serif;
-  font-weight: 400;
-  line-height: 2;
-  text-align: left;
-  user-select: text;
+.editor-markup.is-browsable {
+  cursor: grab;
 }
 
-.editor-text-draft::placeholder {
-  color: currentcolor;
-  font-size: max(12px, 1em);
-  opacity: 0.65;
-}
-
-.editor-text-draft:focus-visible {
-  outline-style: solid;
+.editor-markup.is-panning {
+  cursor: grabbing;
 }
 
 .ocr-word {
@@ -1371,19 +1244,22 @@ onUnmounted(() => {
 }
 
 .is-overlay-editor .editor-stage {
-  display: block;
-  padding: 0;
+  height: 100%;
   border-radius: 0;
   background: transparent;
 }
 
-.is-overlay-editor .editor-surface {
-  position: absolute;
-  border: none;
-  box-shadow:
-    0 0 0 2px var(--selection),
-    0 0 0 200vmax #19142d8a;
+.is-overlay-editor .editor-aperture {
+  box-shadow: 0 0 0 200vmax #19142d8a;
   pointer-events: auto;
+}
+
+.is-overlay-editor .editor-aperture::after {
+  position: absolute;
+  inset: 0;
+  box-shadow: inset 0 0 0 var(--selection-stroke-width, 2px) var(--selection);
+  pointer-events: none;
+  content: '';
 }
 
 .is-overlay-editor .editor-toolbar {

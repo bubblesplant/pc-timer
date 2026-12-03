@@ -1,6 +1,6 @@
 <script setup vapor lang="ts">
 import type { ImageRef, JobSnapshot } from '../toolbox/toolboxApi'
-import { onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { readImageUrl, toolboxError, toolboxRequest } from '../toolbox/toolboxApi'
 import { useImageJob } from './useImageJob'
 import { usePngPreview } from './usePngPreview'
@@ -15,6 +15,15 @@ interface PinState {
 
 const props = defineProps<{ pinId: string }>()
 const imageRef = shallowRef<ImageRef | null>(null)
+const pixelRatio = ref(window.devicePixelRatio)
+const imageStyle = computed(() => {
+  const current = imageRef.value
+  if (!current) return
+  return {
+    width: `${current.widthPx / pixelRatio.value}px`,
+    height: `${current.heightPx / pixelRatio.value}px`,
+  }
+})
 const pinState = shallowRef<PinState | null>(null)
 const { url: image, replace: replaceImage } = usePngPreview()
 const job = useImageJob()
@@ -48,7 +57,7 @@ async function openPin() {
     if (!mounted) return
     acceptPinState(pin)
     imageRef.value = pin.image
-    const url = await readImageUrl(pin.image, 'preview', 1920)
+    const url = await readImageUrl(pin.image, 'full')
     replaceImage(url, mounted)
   } catch (failure) {
     if (mounted) error.value = toolboxError(failure, '这张贴图已不可用。')
@@ -133,9 +142,14 @@ function handleKey(event: KeyboardEvent) {
   }
 }
 
+function syncPixelRatio() {
+  pixelRatio.value = window.devicePixelRatio
+}
+
 onMounted(() => {
   mounted = true
   window.addEventListener('keydown', handleKey)
+  window.addEventListener('resize', syncPixelRatio)
   void openPin()
 })
 
@@ -143,6 +157,7 @@ onUnmounted(() => {
   mounted = false
   window.clearTimeout(noticeTimer)
   window.removeEventListener('keydown', handleKey)
+  window.removeEventListener('resize', syncPixelRatio)
 })
 </script>
 
@@ -153,7 +168,7 @@ onUnmounted(() => {
     :data-tauri-drag-region="pinState?.locked === false ? 'deep' : 'false'"
     @contextmenu="handleContextMenu"
   >
-    <img v-if="image" :src="image" alt="置顶截图" draggable="false" />
+    <img v-if="image" :src="image" :style="imageStyle" alt="置顶截图" draggable="false" />
     <p v-if="error" class="pin-message" role="alert">{{ error }}</p>
     <p v-else-if="notice" class="pin-message" role="status">{{ notice }}</p>
     <p v-else-if="!image" class="pin-message" role="status">正在打开贴图…</p>
@@ -162,29 +177,27 @@ onUnmounted(() => {
 
 <style scoped>
 .pin-window {
-  --pin-shadow-inset: 18px;
   position: fixed;
   inset: 0;
   display: grid;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   overflow: hidden;
-  padding: var(--pin-shadow-inset);
   user-select: none;
 }
 
 .pin-window img {
-  width: 100%;
-  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
   filter: drop-shadow(0 0 1px #2e213a80) drop-shadow(0 4px 6px #26183070);
 }
 
 .pin-message {
   position: absolute;
-  right: calc(var(--pin-shadow-inset) + 8px);
-  bottom: calc(var(--pin-shadow-inset) + 8px);
-  left: calc(var(--pin-shadow-inset) + 8px);
+  right: min(26px, 8%);
+  bottom: min(26px, 8%);
+  left: min(26px, 8%);
   padding: 5px;
   border-radius: 6px;
   background: var(--paper-bright);

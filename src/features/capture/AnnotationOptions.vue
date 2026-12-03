@@ -3,10 +3,11 @@ import type { Annotation } from '../toolbox/toolboxApi'
 import { computed, useId } from 'vue'
 import { annotationSizeSteps } from './useAnnotationSizing'
 
-defineProps<{
+const props = defineProps<{
   tool: Exclude<Annotation['kind'], 'mosaicBrush'>
   selected?: boolean
   drawingTool?: boolean
+  textEditing?: boolean
   disabled?: boolean
 }>()
 
@@ -39,6 +40,10 @@ const mosaicModes = [
 
 const selectedColor = computed(() => color.value.toLowerCase())
 const mosaicModeName = useId()
+
+function keepTextFocus(event: PointerEvent) {
+  if (props.textEditing && event.button === 0) event.preventDefault()
+}
 </script>
 
 <template>
@@ -80,6 +85,7 @@ const mosaicModeName = useId()
           :aria-pressed="selectedColor === swatch.value"
           :title="swatch.label"
           :style="{ '--swatch-color': swatch.value }"
+          @pointerdown="keepTextFocus"
           @click="color = swatch.value"
         />
         <input
@@ -98,11 +104,11 @@ const mosaicModeName = useId()
           </select>
         </label>
         <span class="annotation-hint">{{
-          selected
-            ? drawingTool
-              ? '点击当前文字修改 · Enter 保存'
-              : '双击改文字 · Enter 保存'
-            : 'Enter 添加 · Shift+Enter 换行'
+          textEditing
+            ? 'Enter 换行 · Esc 保留'
+            : drawingTool
+              ? '点击输入 · 单击旧文字重编'
+              : '双击文字重编'
         }}</span>
       </template>
       <label v-else class="annotation-field">
@@ -114,17 +120,13 @@ const mosaicModeName = useId()
     </template>
     <span class="annotation-hint">
       {{
-        tool === 'rectangle' || (tool === 'mosaic' && mosaicMode === 'rectangle')
-          ? selected
-            ? tool === 'rectangle'
-              ? '滚轮调宽高 · Shift + 滚轮调线宽'
-              : '滚轮调宽高 · Shift + 滚轮调像素块'
-            : '拖出框后按住左键滚轮调宽高'
-          : tool === 'arrow'
-            ? '滚轮调箭头长度 · Shift + 滚轮调线宽'
-            : tool === 'text'
-              ? '滚轮调当前字号'
-              : '滚轮缩放笔迹 · Shift + 滚轮调粗细'
+        tool === 'mosaic'
+          ? mosaicMode === 'rectangle'
+            ? '滚轮调像素块 · 框选范围不变'
+            : '滚轮调笔刷粗细'
+          : tool === 'text'
+            ? '滚轮调字号'
+            : '滚轮调线宽'
       }}
     </span>
   </fieldset>

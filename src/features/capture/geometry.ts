@@ -41,6 +41,37 @@ export function screenToClient(rect: Rect, host: Rect, viewport: Size): Rect {
   }
 }
 
+export function fitCaptureImage(
+  image: Size,
+  selection: Rect,
+  workArea: Rect,
+  naturalScale: number,
+) {
+  const gap = 8
+  const toolbarRoom = Math.min(88, workArea.height / 4)
+  const scale = Math.min(
+    naturalScale,
+    Math.max(1, workArea.width - gap * 2) / image.width,
+    Math.max(1, workArea.height - gap * 2 - toolbarRoom) / image.height,
+  )
+  const width = image.width * scale
+  const height = image.height * scale
+  return {
+    x: clamp(
+      selection.x + (selection.width - width) / 2,
+      workArea.x + gap,
+      workArea.x + workArea.width - width - gap,
+    ),
+    y: clamp(
+      selection.y,
+      workArea.y + gap,
+      workArea.y + workArea.height - height - gap - toolbarRoom,
+    ),
+    width,
+    height,
+  }
+}
+
 export function positionToolbar(selection: Rect, workArea: Rect, toolbar: Size): Point {
   const gap = 8
   const below = selection.y + selection.height + gap

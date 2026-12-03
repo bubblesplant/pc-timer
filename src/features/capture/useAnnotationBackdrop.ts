@@ -1,37 +1,62 @@
 import type { Ref } from 'vue'
 import type { ImageRef } from '../toolbox/toolboxApi'
-import { shallowRef, watch } from 'vue'
-import { readImageUrl } from '../toolbox/toolboxApi'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { readImageUrl, sameImage } from '../toolbox/toolboxApi'
+import { decodePngPreview } from './usePngPreview'
 
-export function useAnnotationBackdrop(image: () => ImageRef, selectedIndex: Ref<number | null>) {
-  const source = shallowRef<HTMLImageElement | null>(null)
+export function useAnnotationBackdrop(
+  image: () => ImageRef | null,
+  selectedIndex: Ref<number | null>,
+) {
+  const source = shallowRef<{
+    image: ImageRef
+    index: number
+    element: HTMLImageElement | null
+  } | null>(null)
+  const attempt = ref(0)
 
-  watch([() => image().assetId, selectedIndex], async ([_assetId, index], _old, cleanup) => {
-    source.value = null
-    if (index === null) return
-    let keep = true
-    let url: string | undefined
-    cleanup(() => {
-      keep = false
-      if (url) URL.revokeObjectURL(url)
-    })
-    try {
-      url = await readImageUrl(image(), 'preview', 1920, index)
-      if (!keep) {
-        URL.revokeObjectURL(url)
-        return
+  watch(
+    [() => image()?.assetId, () => image()?.revision, selectedIndex, attempt],
+    async ([_assetId, _revision, index], _old, cleanup) => {
+      source.value = null
+      const current = image()
+      if (!current || index === null) return
+      let keep = true
+      let preparedUrl: string | undefined
+      cleanup(() => {
+        keep = false
+        if (preparedUrl) URL.revokeObjectURL(preparedUrl)
+      })
+      try {
+        const url = await readImageUrl(current, 'preview', 1920, index)
+        if (!keep) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        const element = await decodePngPreview(url)
+        if (!keep) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        preparedUrl = url
+        source.value = { image: current, index, element }
+      } catch {
+        if (keep) source.value = { image: current, index, element: null }
       }
-      const backdrop = new Image()
-      backdrop.src = url
-      await backdrop.decode()
-      if (keep) source.value = backdrop
-    } catch {
-      if (url && keep) {
-        URL.revokeObjectURL(url)
-        url = undefined
-      }
-    }
+    },
+  )
+
+  const current = computed(() => {
+    const preview = source.value
+    return preview && preview.index === selectedIndex.value && sameImage(preview.image, image())
+      ? preview
+      : null
   })
-
-  return source
+  return {
+    element: computed(() => current.value?.element ?? null),
+    failed: computed(() => current.value?.element === null),
+    retry: () => {
+      attempt.value += 1
+    },
+  }
 }
