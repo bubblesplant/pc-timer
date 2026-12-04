@@ -11,6 +11,7 @@ mod shortcuts;
 mod taskbar_clock;
 mod time_zone;
 mod toolbox_error;
+mod translation;
 mod tray;
 
 fn main() {
@@ -81,6 +82,11 @@ fn main() {
             time_zone::list_system_time_zones,
             time_zone::set_system_time_zone,
             time_zone::open_time_zone_settings,
+            translation::profiles::service_profiles_get,
+            translation::profiles::service_profiles_set,
+            translation::profiles::service_secret_set,
+            translation::profiles::service_secret_remove,
+            translation::translate_text,
             app_update::update_info,
             app_update::update_check,
             app_update::update_install,

@@ -1,7 +1,7 @@
 <script setup vapor lang="ts">
 import type { ToolboxPage } from './features/toolbox/toolboxApi'
 import { isTauri } from '@tauri-apps/api/core'
-import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import AutoClickerPanel from './features/auto-clicker/AutoClickerPanel.vue'
 import { useAutoClicker } from './features/auto-clicker/useAutoClicker'
 import CaptureWorkspace from './features/capture/CaptureWorkspace.vue'
@@ -17,6 +17,9 @@ import { useTaskbarClock } from './features/taskbar/useTaskbarClock'
 import TimeZoneDialog from './features/time-zone/TimeZoneDialog.vue'
 import ShortcutSettings from './features/toolbox/ShortcutSettings.vue'
 import ToolboxSidebar from './features/toolbox/ToolboxSidebar.vue'
+import TranslationSettings from './features/translate/TranslationSettings.vue'
+import TranslationWorkspace from './features/translate/TranslationWorkspace.vue'
+import { useTranslation } from './features/translate/useTranslation'
 import AppUpdateSettings from './features/update/AppUpdateSettings.vue'
 import { useAppUpdate } from './features/update/useAppUpdate'
 
@@ -29,6 +32,7 @@ const taskbarControls = useTemplateRef('taskbar-controls')
 const clicker = useAutoClicker(desktop)
 const { running, stopping, canStop, stop } = clicker
 const capture = useCaptureWorkspace(desktop)
+const translation = useTranslation(desktop)
 const updater = useAppUpdate(desktop)
 const { available: availableUpdate } = updater
 
@@ -92,6 +96,17 @@ function openTimeZoneDialog(target: 'home' | 'system') {
   if (!compactBusy.value) {
     timeZoneDialog.value?.open(target)
   }
+}
+
+function translateSelection(text: string) {
+  translation.setSourceText(text)
+  page.value = 'translate'
+}
+
+async function openTranslationSettings() {
+  page.value = 'settings'
+  await nextTick()
+  document.getElementById('translation-settings')?.scrollIntoView({ block: 'start' })
 }
 
 async function changeSystemTimeZone(id: string) {
@@ -233,7 +248,12 @@ onUnmounted(() => {
       <div v-else-if="page === 'clicker'" class="clock-workspace">
         <AutoClickerPanel :desktop="desktop" :controller="clicker" @shortcuts="page = 'settings'" />
       </div>
-      <CaptureWorkspace v-else-if="page === 'capture'" :desktop="desktop" :controller="capture" />
+      <CaptureWorkspace
+        v-else-if="page === 'capture'"
+        :desktop="desktop"
+        :controller="capture"
+        @translate="translateSelection"
+      />
       <section v-else-if="page === 'pin'" class="toolbox-paper toolbox-planned">
         <h2>静态贴图</h2>
         <p class="toolbox-muted">从截图工具条点击「贴到桌面」，即可打开独立置顶的图片窗口。</p>
@@ -245,13 +265,14 @@ onUnmounted(() => {
         <strong>计划中</strong>
         <p class="toolbox-muted">更多贴图类型、贴图分组和独立拼图将在第二批交付。</p>
       </section>
-      <section v-else-if="page === 'translate'" class="toolbox-paper toolbox-planned">
-        <strong>计划中</strong>
-        <h2>翻译与高级识别</h2>
-        <p class="toolbox-muted">翻译将在后续批次交付。当前可在截图中离线识字、校对和复制文字。</p>
-      </section>
+      <TranslationWorkspace
+        v-else-if="page === 'translate'"
+        :controller="translation"
+        @settings="openTranslationSettings"
+      />
       <template v-else>
         <AppUpdateSettings :desktop="desktop" :controller="updater" />
+        <TranslationSettings :controller="translation" />
         <ShortcutSettings :desktop="desktop" :clicker-running="running" />
       </template>
     </main>

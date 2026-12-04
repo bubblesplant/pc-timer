@@ -9,11 +9,13 @@ const props = defineProps<{
   languages: string[]
   busy: boolean
   error: string
+  allowTranslation?: boolean
 }>()
 const emit = defineEmits<{
   scan: [language: string]
   highlight: [words: OcrWord[]]
   copy: [text: string]
+  translate: [text: string]
   close: []
 }>()
 
@@ -22,6 +24,7 @@ const text = ref('')
 const selection = ref({ start: 0, end: 0 })
 const original = computed(() => (props.result ? ocrDocument(props.result) : null))
 const selectedText = computed(() => text.value.slice(selection.value.start, selection.value.end))
+const textToTranslate = computed(() => selectedText.value || text.value)
 
 watch(
   () => props.languages,
@@ -132,6 +135,16 @@ function updateSelection(event: Event) {
           @click="emit('copy', selectedText)"
         >
           复制选中文字
+        </button>
+        <button
+          v-if="allowTranslation"
+          type="button"
+          class="toolbox-button"
+          :disabled="busy || !textToTranslate.trim()"
+          title="只填入翻译页，不会立即发送"
+          @click="emit('translate', textToTranslate)"
+        >
+          {{ selectedText ? '带入选中文字' : '带入翻译' }}
         </button>
       </div>
     </template>

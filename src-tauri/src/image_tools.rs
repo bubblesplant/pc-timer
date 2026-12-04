@@ -26,6 +26,7 @@ pub(crate) use jobs::{
     __tauri_command_name_image_output, __tauri_command_name_job_cancel,
     __tauri_command_name_job_get,
 };
+pub(crate) use jobs::{JobSnapshot, start_translation_job};
 pub(crate) use jobs::{image_output, job_cancel, job_get};
 pub(crate) use ocr::__tauri_command_name_ocr_start;
 pub(crate) use ocr::{__cmd__ocr_start, ocr_languages, ocr_start};
@@ -122,7 +123,7 @@ pub(crate) fn require_idle_for_update(app: &AppHandle) -> Result<(), CommandErro
     let tools = ImageTools::get(app)?;
     if tools.jobs()?.is_working() {
         return Err(CommandError::busy(
-            "请先完成图片保存或处理任务，再安装更新。",
+            "请先完成图片处理或翻译任务，再安装更新。",
         ));
     }
     if !tools.pins()?.is_empty() {

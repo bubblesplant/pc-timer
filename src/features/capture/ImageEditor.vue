@@ -63,6 +63,7 @@ const props = withDefaults(
     languages?: string[]
     ocrUnavailable?: string
     pngSupported?: boolean
+    allowTranslation?: boolean
     finishing?: boolean
     longshotUnavailable?: string
   }>(),
@@ -75,6 +76,7 @@ const emit = defineEmits<{
   close: []
   longshot: [axis: ScrollAxis]
   record: []
+  translate: [text: string]
 }>()
 
 const tools = [
@@ -1089,12 +1091,14 @@ onUnmounted(() => {
       :result="ocrResult"
       :languages="languages"
       :busy="busy"
+      :allow-translation="allowTranslation"
       :error="
         ocrError || (!languages.length ? ocrUnavailable || '本机没有可用的离线识字语言资源。' : '')
       "
       @scan="scan"
       @highlight="highlights = $event"
       @copy="copyText"
+      @translate="emit('translate', $event)"
       @close="closeOcr"
     />
   </section>

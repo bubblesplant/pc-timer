@@ -1,8 +1,11 @@
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewWindow, async_runtime};
+
+use crate::translation::TranslationResult;
 
 use super::{
     CommandError, ImageRef, ImageTools, encode_png, require_workspace, verify_png, windows_io,
@@ -27,6 +30,7 @@ pub(super) enum JobKind {
     Copy,
     Save,
     Ocr,
+    Translation,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -37,6 +41,7 @@ pub(super) enum JobResult {
         format: &'static str,
     },
     Ocr(super::ocr::OcrResult),
+    Translation(TranslationResult),
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -71,6 +76,7 @@ struct Entry {
     kind: JobKind,
     working: bool,
     committing: bool,
+    translation_worker: Option<async_runtime::JoinHandle<()>>,
     snapshot: JobSnapshot,
 }
 
@@ -87,6 +93,10 @@ impl Entry {
 
     fn cancel(&mut self) {
         if self.working && !self.committing && self.snapshot.state != JobState::Cancelled {
+            if let Some(worker) = self.translation_worker.take() {
+                worker.abort();
+                self.working = false;
+            }
             self.snapshot.revision += 1;
             self.snapshot.state = JobState::Cancelled;
             self.snapshot.error = Some(CommandError::cancelled("操作已取消。"));
@@ -115,7 +125,15 @@ impl Jobs {
 
     fn queue(&mut self, owner: String, kind: JobKind) -> Result<(u64, JobSnapshot), CommandError> {
         let active = self.entries.values().filter(|entry| entry.working);
-        if active.clone().count() >= MAX_RUNNING
+        if kind == JobKind::Translation {
+            if active.clone().any(|entry| entry.kind == kind) {
+                return Err(CommandError::busy("已有翻译正在处理，请稍后重试。"));
+            }
+        } else if active
+            .clone()
+            .filter(|entry| entry.kind != JobKind::Translation)
+            .count()
+            >= MAX_RUNNING
             || (kind == JobKind::Save && active.clone().any(|entry| entry.kind == kind))
         {
             return Err(CommandError::busy("已有图片任务正在处理，请稍后重试。"));
@@ -151,6 +169,7 @@ impl Jobs {
                 kind,
                 working: true,
                 committing: false,
+                translation_worker: None,
                 snapshot: snapshot.clone(),
             },
         );
@@ -225,6 +244,7 @@ impl JobControl {
     fn finish(&self, result: Result<JobResult, CommandError>) {
         let _ = self.update(|entry| {
             entry.working = false;
+            entry.translation_worker = None;
             if entry.snapshot.state != JobState::Cancelled {
                 entry.snapshot.revision += 1;
                 match result {
@@ -274,6 +294,33 @@ pub(super) fn start_job(
         .unwrap_or_else(|_| Err(CommandError::io("后台图片任务意外终止。")));
         control.finish(result);
     });
+    Ok(snapshot)
+}
+
+pub(crate) fn start_translation_job(
+    app: &AppHandle,
+    run: impl Future<Output = Result<TranslationResult, CommandError>> + Send + 'static,
+) -> Result<JobSnapshot, CommandError> {
+    let _work = crate::app_update::begin_work(app)?;
+    let tools = ImageTools::get(app)?;
+    let mut jobs = tools.jobs()?;
+    let (id, snapshot) = jobs.queue("main".to_string(), JobKind::Translation)?;
+    let entry = jobs
+        .entries
+        .get_mut(&id)
+        .expect("translation job just queued");
+    entry.emit(app);
+    let control = JobControl {
+        app: app.clone(),
+        id,
+    };
+    entry.translation_worker = Some(async_runtime::spawn(async move {
+        let result = match control.begin() {
+            Ok(()) => run.await.map(JobResult::Translation),
+            Err(error) => Err(error),
+        };
+        control.finish(result);
+    }));
     Ok(snapshot)
 }
 
@@ -436,5 +483,16 @@ mod tests {
         entry.committing = true;
         entry.cancel();
         assert_eq!(entry.snapshot.state, JobState::Running);
+    }
+
+    #[test]
+    fn a_translation_job_does_not_use_a_picture_slot_or_allow_other_windows_to_read_it() {
+        let mut jobs = Jobs::default();
+        let (_, translation) = jobs.queue("main".into(), JobKind::Translation).unwrap();
+        assert!(jobs.queue("main".into(), JobKind::Translation).is_err());
+        assert!(jobs.queue("main".into(), JobKind::Ocr).is_ok());
+        assert!(jobs.queue("main".into(), JobKind::Copy).is_ok());
+        assert!(jobs.queue("main".into(), JobKind::Copy).is_err());
+        assert!(jobs.owned_entry(&translation.job_id, "capture-1").is_err());
     }
 }

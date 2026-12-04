@@ -9,6 +9,7 @@ const props = defineProps<{
   desktop: boolean
   controller: ReturnType<typeof useCaptureWorkspace>
 }>()
+const emit = defineEmits<{ translate: [text: string] }>()
 const {
   capabilities,
   entries,
@@ -76,8 +77,10 @@ function applyEdit(next: ImageRef) {
           : true
       "
       :ocr-unavailable="capabilities?.disabledReasons.ocr"
+      :allow-translation="desktop"
       @edit="applyEdit"
       @close="selected = null"
+      @translate="emit('translate', $event)"
     />
     <div v-else class="capture-empty">
       <div class="capture-empty-mark"><ToolboxIcon name="capture" /></div>

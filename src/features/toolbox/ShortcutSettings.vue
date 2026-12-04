@@ -22,7 +22,7 @@ const actions = [
   { id: 'captureRegion', label: '区域截图', description: '冻结当前屏幕并开始框选。' },
   { id: 'toggleAutoClicker', label: '连点启停', description: '开始或立即停止鼠标连点。' },
 ] as const
-const plannedSettings = ['翻译与识别', '外观与启动', '剪贴板与保存', '网络代理', '配置迁移']
+const plannedSettings = ['外观与启动', '剪贴板与保存', '网络代理', '配置迁移']
 const recordingEndedMessage = '录入已结束，原绑定未更改。'
 
 const snapshot = shallowRef<ShortcutSnapshot | null>(null)

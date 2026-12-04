@@ -14,6 +14,12 @@ sha2 = "0.11.2"
 tauri = { version = "2.12.7", features = ["tray-icon"] }
 
 [target.'cfg(windows)'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = [
+  "json",
+  "rustls-no-provider",
+  "system-proxy",
+] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 serde_json = "1"
 tauri-plugin-global-shortcut = "2.4.1"
 tauri-plugin-updater = { version = "2.14.1", default-features = false, features = [
@@ -32,6 +38,7 @@ windows-sys = { version = "0.61.2", features = [
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Security",
+  "Win32_Security_Credentials",
   "Win32_Storage_FileSystem",
   "Win32_System_DataExchange",
   "Win32_System_LibraryLoader",
