@@ -39,6 +39,7 @@ function setup(initial: LongshotSnapshot = shot()) {
     useLongshotPreview(
       () => snapshot.value,
       () => enabled.value,
+      () => 'vertical',
     ),
   )!
   return { snapshot, enabled, scope, ...state }
@@ -52,10 +53,14 @@ beforeEach(() => {
   read.mockReset()
   decode.mockReset()
   decode.mockImplementation(async (src) => ({ src }) as HTMLImageElement)
+  vi.stubGlobal('document', {
+    createElement: () => ({ style: {}, getContext: () => ({ drawImage: vi.fn() }) }),
+  })
   vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined)
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
   vi.useRealTimers()
 })
@@ -65,20 +70,22 @@ it('loads the first section once and does not reread the PNG on a move or missed
   const live = setup()
   try {
     await flushPreview()
-    expect(live.preview.value?.url).toBe('blob:first')
-    expect(read.mock.calls).toEqual([['shot-1', 1, 512]])
+    const first = live.preview.value
+    expect(first?.sections).toBe(1)
+    expect(read.mock.calls).toEqual([['shot-1', 0, 1, 512]])
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:first')
     live.snapshot.value = shot({ revision: 2, match: 'unmatched', viewportOffsetPx: null })
     await flushPreview()
     live.snapshot.value = shot({ revision: 3, match: 'unchanged', viewportOffsetPx: 0 })
     await flushPreview()
-    expect(live.preview.value?.url).toBe('blob:first')
+    expect(live.preview.value).toBe(first)
     expect(read).toHaveBeenCalledOnce()
   } finally {
     live.scope.stop()
   }
 })
 
-it('shows finished previews from the current session even while newer sections are being captured', async () => {
+it('appends completed strips and coalesces newer sections into the next request', async () => {
   let resolveIntermediate!: (url: string) => void
   let resolveLatest!: (url: string) => void
   read
@@ -88,32 +95,32 @@ it('shows finished previews from the current session even while newer sections a
   const live = setup()
   try {
     await flushPreview()
+    const first = live.preview.value
     live.snapshot.value = shot({ revision: 2, sections: 2, heightPx: 600 })
     await flushPreview()
     live.snapshot.value = shot({ revision: 4, sections: 4, heightPx: 950 })
     await flushPreview()
     expect(read.mock.calls).toEqual([
-      ['shot-1', 1, 512],
-      ['shot-1', 2, 512],
+      ['shot-1', 0, 1, 512],
+      ['shot-1', 1, 2, 512],
     ])
-    expect(live.preview.value?.url).toBe('blob:first')
+    expect(live.preview.value).toBe(first)
     resolveIntermediate('blob:intermediate')
     await flushPreview()
-    expect(read).toHaveBeenLastCalledWith('shot-1', 4, 512)
+    expect(read).toHaveBeenLastCalledWith('shot-1', 2, 4, 512)
     expect(live.preview.value).toMatchObject({
       sections: 2,
       heightPx: 600,
-      url: 'blob:intermediate',
     })
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:first')
+    expect(live.preview.value?.atlas.canvas).toBe(first?.atlas.canvas)
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:intermediate')
     resolveLatest('blob:latest')
     await flushPreview()
-    expect(live.preview.value).toMatchObject({ sections: 4, heightPx: 950, url: 'blob:latest' })
-    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:intermediate')
+    expect(live.preview.value).toMatchObject({ sections: 4, heightPx: 950 })
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:latest')
   } finally {
     live.scope.stop()
   }
-  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:latest')
 })
 
 it('does not show a preview from a previous capture that completes after switching sessions', async () => {
@@ -129,7 +136,11 @@ it('does not show a preview from a previous capture that completes after switchi
     await flushPreview()
     expect(decode.mock.calls).toEqual([['blob:current']])
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:previous')
-    expect(live.preview.value).toMatchObject({ longshotId: 'shot-2', url: 'blob:current' })
+    expect(live.preview.value).toMatchObject({ longshotId: 'shot-2', sections: 1 })
+    expect(read.mock.calls).toEqual([
+      ['shot-1', 0, 1, 512],
+      ['shot-2', 0, 1, 512],
+    ])
   } finally {
     live.scope.stop()
   }
@@ -142,15 +153,17 @@ it('bounds busy retries and keeps older good content if the requested thumbnail 
   const live = setup()
   try {
     await flushPreview()
-    live.snapshot.value = shot({ revision: 2, sections: 2 })
+    const first = live.preview.value
+    live.snapshot.value = shot({ revision: 2, sections: 2, heightPx: 600 })
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(read.mock.calls.filter(([, sections]) => sections === 2)).toHaveLength(3)
-    expect(live.preview.value?.url).toBe('blob:first')
+    expect(read.mock.calls.filter(([, , sections]) => sections === 2)).toHaveLength(3)
+    expect(live.preview.value).toBe(first)
     expect(live.error.value).toBe('预览暂时繁忙。')
     read.mockResolvedValueOnce('blob:retry')
     live.retry()
     await flushPreview()
-    expect(live.preview.value?.url).toBe('blob:retry')
+    expect(live.preview.value?.sections).toBe(2)
+    expect(decode).toHaveBeenLastCalledWith('blob:retry')
     expect(live.error.value).toBe('')
   } finally {
     live.scope.stop()
@@ -168,13 +181,14 @@ it('replaces a busy retry immediately when a newer thumbnail is available', asyn
     await flushPreview()
     live.snapshot.value = shot({ revision: 2, sections: 2 })
     await vi.advanceTimersByTimeAsync(20)
-    expect(read).toHaveBeenLastCalledWith('shot-1', 2, 512)
-    expect(live.preview.value?.url).toBe('blob:first')
+    expect(read).toHaveBeenLastCalledWith('shot-1', 1, 2, 512)
+    expect(live.preview.value?.sections).toBe(1)
 
-    live.snapshot.value = shot({ revision: 3, sections: 3 })
+    live.snapshot.value = shot({ revision: 3, sections: 3, heightPx: 670 })
     await vi.advanceTimersByTimeAsync(0)
-    expect(read).toHaveBeenLastCalledWith('shot-1', 3, 512)
-    expect(live.preview.value).toMatchObject({ sections: 3, url: 'blob:latest' })
+    expect(read).toHaveBeenLastCalledWith('shot-1', 1, 3, 512)
+    expect(live.preview.value?.sections).toBe(3)
+    expect(decode).toHaveBeenLastCalledWith('blob:latest')
 
     await vi.advanceTimersByTimeAsync(250)
     expect(read).toHaveBeenCalledTimes(3)
@@ -195,7 +209,7 @@ it('does not fetch while finishing and revokes a late URL after the control is d
     live.snapshot.value = shot({ revision: 2, sections: 2 })
     await flushPreview()
     expect(read).toHaveBeenCalledOnce()
-    expect(live.preview.value?.url).toBe('blob:first')
+    expect(live.preview.value?.sections).toBe(1)
     live.enabled.value = true
     await flushPreview()
     expect(read).toHaveBeenCalledTimes(2)
@@ -204,6 +218,33 @@ it('does not fetch while finishing and revokes a late URL after the control is d
     await flushPreview()
     expect(live.preview.value).toBeNull()
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:late')
+  } finally {
+    live.scope.stop()
+  }
+})
+
+it('does not append a strip decoded while paused and requests the same range on resume', async () => {
+  let resolveDecode!: (image: HTMLImageElement) => void
+  read.mockResolvedValueOnce('blob:first').mockResolvedValue('blob:second')
+  const live = setup()
+  try {
+    await flushPreview()
+    decode.mockReturnValueOnce(new Promise((resolve) => (resolveDecode = resolve)))
+    live.snapshot.value = shot({ revision: 2, sections: 2, heightPx: 630 })
+    await flushPreview()
+    live.enabled.value = false
+    resolveDecode({ src: 'blob:second' } as HTMLImageElement)
+    await flushPreview()
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:second')
+    expect(live.preview.value?.sections).toBe(1)
+
+    live.enabled.value = true
+    await flushPreview()
+    expect(read.mock.calls.slice(1)).toEqual([
+      ['shot-1', 1, 2, 512],
+      ['shot-1', 1, 2, 512],
+    ])
+    expect(live.preview.value?.sections).toBe(2)
   } finally {
     live.scope.stop()
   }

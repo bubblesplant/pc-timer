@@ -55,11 +55,11 @@ it('pans at the original fit and preserves the frame after an annotation updates
   } as unknown as Element
   try {
     const before = viewport.imageRect.value
-    expect(viewport.beginPan(pointer(220, 240, target))).toBe(true)
+    expect(viewport.beginPan(pointer(220, 240, target), true)).toBe(true)
     expect(viewport.completePan(pointer(221, 240, target))).toBe('clicked')
     expect(viewport.imageRect.value).toEqual(before)
 
-    expect(viewport.beginPan(pointer(220, 240, target))).toBe(true)
+    expect(viewport.beginPan(pointer(220, 240, target), true)).toBe(true)
     expect(viewport.completePan(pointer(280, 280, target))).toBe('dragged')
     const moved = { ...before, x: before.x + 60, y: before.y + 40 }
     expect(viewport.imageRect.value).toEqual(moved)
@@ -71,6 +71,29 @@ it('pans at the original fit and preserves the frame after an annotation updates
     image.value = { ...image.value, assetId: 'new-capture' }
     await nextTick()
     expect(viewport.imageRect.value).toEqual(before)
+  } finally {
+    scope.stop()
+  }
+})
+
+it('keeps temporary pan clicks from selecting annotations and still pans without zooming', () => {
+  const { scope, viewport } = setupViewport()
+  const target = {
+    setPointerCapture: vi.fn(),
+    hasPointerCapture: vi.fn(() => true),
+    releasePointerCapture: vi.fn(),
+  } as unknown as Element
+  try {
+    const before = viewport.imageRect.value
+    expect(viewport.beginPan(pointer(180, 240, target), false)).toBe(true)
+    expect(viewport.completePan(pointer(181, 242, target))).toBe('released')
+    expect(viewport.imageRect.value).toEqual(before)
+
+    expect(viewport.beginPan(pointer(180, 240, target), false)).toBe(true)
+    expect(viewport.movePan(pointer(248, 208, target))).toBe(true)
+    expect(viewport.completePan(pointer(248, 208, target))).toBe('dragged')
+    expect(viewport.imageRect.value).toEqual({ ...before, x: before.x + 68, y: before.y - 32 })
+    expect(viewport.panning.value).toBe(false)
   } finally {
     scope.stop()
   }

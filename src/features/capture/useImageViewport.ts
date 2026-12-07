@@ -23,6 +23,7 @@ interface PanGesture {
   target: Element
   start: Point
   origin: Rect
+  selectOnClick: boolean
   moved: boolean
 }
 
@@ -136,7 +137,7 @@ export function useImageViewport(options: ViewportOptions) {
     if (next !== imageRect.value) frame.value = next
   }
 
-  function beginPan(event: PointerEvent) {
+  function beginPan(event: PointerEvent, selectOnClick: boolean) {
     if (pan.value || !event.isPrimary) return false
     const target = event.currentTarget as Element
     target.setPointerCapture(event.pointerId)
@@ -145,6 +146,7 @@ export function useImageViewport(options: ViewportOptions) {
       target,
       start: { x: event.clientX, y: event.clientY },
       origin: imageRect.value,
+      selectOnClick,
       moved: false,
     }
     return true
@@ -163,9 +165,10 @@ export function useImageViewport(options: ViewportOptions) {
 
   function completePan(event: PointerEvent) {
     if (!movePan(event)) return undefined
-    const moved = pan.value?.moved
+    const current = pan.value!
     cancelPan(event)
-    return moved ? 'dragged' : 'clicked'
+    if (current.moved) return 'dragged'
+    return current.selectOnClick ? 'clicked' : 'released'
   }
 
   function cancelPan(event?: PointerEvent) {

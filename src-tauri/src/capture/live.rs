@@ -1,7 +1,7 @@
 mod frame;
 
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Instant;
@@ -94,7 +94,7 @@ impl LiveSelection {
 
 pub(super) struct Lease {
     pub(super) selection: LiveSelection,
-    pub(super) longshot: Option<Arc<Mutex<longshot::Longshot>>>,
+    pub(super) longshot: Option<Arc<longshot::ActiveLongshot>>,
     frame: Option<frame::SelectionFrame>,
 }
 
@@ -500,7 +500,7 @@ pub(super) fn install_longshot(
     let mut registered = registry(&manager)?;
     let active = check_serial(&mut registered, selection.0.serial)?;
     let live = lease(active, window.label(), selection)?;
-    live.longshot = Some(Arc::new(Mutex::new(shot)));
+    live.longshot = Some(Arc::new(longshot::ActiveLongshot::new(shot)));
     Ok(())
 }
 

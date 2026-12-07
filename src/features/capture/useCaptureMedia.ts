@@ -20,9 +20,10 @@ interface CaptureMediaOptions {
   syncCapture: () => Promise<void>
 }
 
-const longshotPollMs = 150
+const longshotPollMs = 90
+const longshotIdlePollMs = 150
 const longshotMinPollDelayMs = 16
-const longshotBusyBackoffMs = longshotPollMs
+const longshotBusyBackoffMs = 150
 const recordPollMs = 450
 
 export function useCaptureMedia(options: CaptureMediaOptions) {
@@ -73,7 +74,7 @@ export function useCaptureMedia(options: CaptureMediaOptions) {
           longshotId,
           expectedRevision: revision,
         })
-        if (isCurrent() && next.longshotId === longshotId && next.revision >= revision)
+        if (isCurrent() && next.longshotId === longshotId && next.revision > revision)
           session.value = { kind: 'longshot', snapshot: next }
       } else {
         const next = await toolboxRequest<RecordSnapshot>('record_get', {
@@ -108,15 +109,22 @@ export function useCaptureMedia(options: CaptureMediaOptions) {
       () => {
         timer = undefined
         const isCurrent = () => generation === version
-        const nextSampleAt = current.kind === 'longshot' ? performance.now() + longshotPollMs : null
+        const sampledAt = performance.now()
         inFlight = poll(current, isCurrent).then((busy) => {
           if (!isCurrent()) return
           inFlight = undefined
-          if (nextSampleAt === null) schedulePoll()
+          if (current.kind === 'recording') schedulePoll()
           else {
+            const latest = session.value
+            const moved =
+              latest?.kind === 'longshot' && latest.snapshot.revision > current.snapshot.revision
+            const interval = moved ? longshotPollMs : longshotIdlePollMs
             const delay = busy
               ? longshotBusyBackoffMs
-              : Math.max(longshotMinPollDelayMs, Math.ceil(nextSampleAt - performance.now()))
+              : Math.max(
+                  longshotMinPollDelayMs,
+                  Math.ceil(sampledAt + interval - performance.now()),
+                )
             schedulePoll(delay)
           }
         })

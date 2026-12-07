@@ -165,6 +165,16 @@ export function readCaptureUrl(sessionId: string, monitorId: string, maxEdgePx: 
   return pngObjectUrl('capture_read', { sessionId, monitorId, maxEdgePx })
 }
 
-export function readLongshotUrl(longshotId: string, expectedSections: number, maxEdgePx: number) {
-  return pngObjectUrl('longshot_preview', { longshotId, expectedSections, maxEdgePx })
+export function readLongshotUrl(
+  longshotId: string,
+  afterSections: number,
+  expectedSections: number,
+  maxEdgePx: number,
+) {
+  return pngObjectUrl('longshot_preview', {
+    longshotId,
+    afterSections,
+    expectedSections,
+    maxEdgePx,
+  })
 }

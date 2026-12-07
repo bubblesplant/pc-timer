@@ -73,7 +73,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-it('samples at 150 ms without overlapping requests and waits for the latest revision before finishing', async () => {
+it('starts sampling at 90 ms without overlapping requests and waits before finishing', async () => {
   const { media, acceptCapture } = setup()
   let resolveSample!: (snapshot: LongshotSnapshot) => void
   const stitched: CaptureSnapshot = {
@@ -88,7 +88,7 @@ it('samples at 150 ms without overlapping requests and waits for the latest revi
     .mockResolvedValueOnce(stitched)
 
   await media.startLongshot('vertical')
-  await vi.advanceTimersByTimeAsync(149)
+  await vi.advanceTimersByTimeAsync(89)
   expect(request).toHaveBeenCalledTimes(1)
   await vi.advanceTimersByTimeAsync(1)
   expect(request).toHaveBeenCalledTimes(2)
@@ -145,19 +145,37 @@ it('keeps overlapping frames while a scrolling page moves during a slow sample r
   })
 
   await media.startLongshot('vertical')
-  await vi.advanceTimersByTimeAsync(570)
+  await vi.advanceTimersByTimeAsync(482)
 
   expect(media.session.value?.snapshot).toMatchObject({
     match: 'added',
     sections: 4,
-    heightPx: 770,
-    viewportOffsetPx: 450,
+    heightPx: 682,
+    viewportOffsetPx: 362,
   })
   expect(samples).toEqual([
-    { offset: 150, expectedRevision: 1 },
-    { offset: 300, expectedRevision: 2 },
-    { offset: 450, expectedRevision: 3 },
+    { offset: 90, expectedRevision: 1 },
+    { offset: 226, expectedRevision: 2 },
+    { offset: 362, expectedRevision: 3 },
   ])
+})
+
+it('polls at 150 ms without committing the same revision when the page stops moving', async () => {
+  const { media } = setup()
+  const initial = longshot()
+  request.mockResolvedValueOnce(initial).mockResolvedValue({ ...initial })
+  await media.startLongshot('vertical')
+
+  const existing = media.session.value
+  await vi.advanceTimersByTimeAsync(90)
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(media.session.value).toBe(existing)
+
+  await vi.advanceTimersByTimeAsync(149)
+  expect(request).toHaveBeenCalledTimes(2)
+  await vi.advanceTimersByTimeAsync(1)
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(media.session.value).toBe(existing)
 })
 
 it('skips missed sampling deadlines and stops the next sample when returning to editing', async () => {
@@ -222,7 +240,7 @@ it('backs off after a busy response and resamples with the same revision', async
     )
     .mockResolvedValueOnce(added)
   await media.startLongshot('vertical')
-  await vi.advanceTimersByTimeAsync(419)
+  await vi.advanceTimersByTimeAsync(359)
   expect(request).toHaveBeenCalledTimes(2)
   expect(media.pollError.value).toBe('')
   await vi.advanceTimersByTimeAsync(1)

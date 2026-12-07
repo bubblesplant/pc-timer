@@ -1,10 +1,62 @@
 use std::sync::Arc;
 
-use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage, codecs::png::PngEncoder};
+use image::{
+    ExtendedColorType, ImageEncoder, Rgba, RgbaImage,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
 
-use super::{Axis, CommandError, Stitch};
+use super::{Axis, CommandError};
 
 const MAX_EDGE: u32 = 512;
+
+pub(super) struct Committed {
+    axis: Axis,
+    cross: u32,
+    chunks: Vec<(u32, Arc<RgbaImage>)>,
+}
+
+impl Committed {
+    pub(super) fn new(axis: Axis, first: Arc<RgbaImage>) -> Self {
+        let (cross, length) = axis.orient(first.width(), first.height());
+        Self {
+            axis,
+            cross,
+            chunks: vec![(length, first)],
+        }
+    }
+
+    pub(super) fn push(&mut self, chunk: Arc<RgbaImage>) {
+        let start = self.chunks.last().map_or(0, |(end, _)| *end);
+        let (_, length) = self.axis.orient(chunk.width(), chunk.height());
+        self.chunks.push((start + length, chunk));
+    }
+
+    pub(super) fn tiles(
+        &self,
+        after_sections: usize,
+        expected_sections: usize,
+    ) -> Result<Tiles, CommandError> {
+        let chunks = self
+            .chunks
+            .get(after_sections..expected_sections)
+            .filter(|chunks| !chunks.is_empty())
+            .ok_or_else(|| CommandError::stale("该范围尚未拼接，请刷新长截图预览。"))?;
+        let start = if after_sections == 0 {
+            0
+        } else {
+            self.chunks[after_sections - 1].0
+        };
+        let (width, height) = self
+            .axis
+            .orient(self.cross, self.chunks[expected_sections - 1].0 - start);
+        Ok(Tiles {
+            axis: self.axis,
+            width,
+            height,
+            chunks: chunks.iter().map(|(_, pixels)| pixels.clone()).collect(),
+        })
+    }
+}
 
 pub(super) struct Tiles {
     axis: Axis,
@@ -14,15 +66,6 @@ pub(super) struct Tiles {
 }
 
 impl Tiles {
-    pub(super) fn new(stitch: &Stitch) -> Self {
-        Self {
-            axis: stitch.axis,
-            width: stitch.width,
-            height: stitch.height,
-            chunks: stitch.chunks.clone(),
-        }
-    }
-
     fn dimensions(&self, max_edge: u32) -> (u32, u32) {
         let source_edge = u64::from(self.width.max(self.height));
         let output_edge = u64::from(max_edge.min(MAX_EDGE)).min(source_edge);
@@ -77,7 +120,7 @@ impl Tiles {
     pub(super) fn encode(&self, max_edge: u32) -> Result<Vec<u8>, CommandError> {
         let image = self.rasterize(max_edge);
         let mut png = Vec::new();
-        PngEncoder::new(&mut png)
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Sub)
             .write_image(
                 image.as_raw(),
                 image.width(),
@@ -107,14 +150,14 @@ mod tests {
     fn preview_limits_both_axes_without_upscaling() {
         for axis in [Axis::Vertical, Axis::Horizontal] {
             let (width, height) = axis.orient(319, 1200);
-            let stitch = Stitch::new(axis, RgbaImage::new(width, height));
-            let tiles = stitch.preview(1).unwrap();
+            let committed = Committed::new(axis, Arc::new(RgbaImage::new(width, height)));
+            let tiles = committed.tiles(0, 1).unwrap();
             assert_eq!(tiles.dimensions(u32::MAX), axis.orient(136, 512));
             assert_eq!(tiles.dimensions(100), axis.orient(27, 100));
             assert_eq!(tiles.dimensions(1), (1, 1));
 
-            let stitch = Stitch::new(axis, RgbaImage::new(4, 20));
-            assert_eq!(stitch.preview(1).unwrap().dimensions(512), (4, 20));
+            let committed = Committed::new(axis, Arc::new(RgbaImage::new(4, 20)));
+            assert_eq!(committed.tiles(0, 1).unwrap().dimensions(512), (4, 20));
         }
     }
 

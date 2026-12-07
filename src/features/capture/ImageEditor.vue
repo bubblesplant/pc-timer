@@ -89,6 +89,7 @@ const tools = [
 ] as const
 
 const activeTool = ref<Tool | null>(null)
+const spaceHeld = ref(false)
 const color = ref('#7746c6')
 const mosaicMode = ref<'brush' | 'rectangle'>('brush')
 const { strokeWidth, fontSize, brushWidth, blockSize, adjustSize, readWheel } =
@@ -248,6 +249,7 @@ const activity = computed(() => {
 let mounted = false
 let replacementTimer: number | undefined
 let newSelection: { image: ImageRef; index: number } | undefined
+let usedSpaceToPan = false
 
 function isCurrent(image: ImageRef) {
   return mounted && sameImage(image, props.image)
@@ -361,7 +363,18 @@ function chooseSelection() {
   selectedIndex.value = null
   clearTextDraft()
   ocrOpen.value = false
-  notice.value = '拖动移动图片，滚轮缩放，单击标注可修改。'
+  notice.value = ''
+}
+
+function beginToolbarDrag(event: PointerEvent) {
+  const target = event.target
+  if (
+    !props.anchor ||
+    !(target instanceof Element) ||
+    target.closest('button, input, select, textarea, a, label, fieldset')
+  )
+    return
+  toolbarDrag.begin(event)
 }
 
 function changeMosaicMode(mode: 'brush' | 'rectangle') {
@@ -515,18 +528,18 @@ function appendPoint(points: Point[], next: Point) {
 }
 
 function beginDrag(event: PointerEvent) {
-  if (!event.isPrimary || !imageReady.value || gesture.value || panning.value) return
+  if (!event.isPrimary || !displayed.value || gesture.value || panning.value) return
+  const primary = event.button === 0
   const tool = activeTool.value
-  if (event.button === 1) {
-    if (viewport.beginPan(event)) event.preventDefault()
+  if (primary && event.target instanceof HTMLTextAreaElement) return
+  if (event.button === 1 || (primary && (spaceHeld.value || (!tool && !textDraft.value)))) {
+    if (viewport.beginPan(event, primary && !spaceHeld.value)) {
+      if (primary && spaceHeld.value) usedSpaceToPan = true
+      event.preventDefault()
+    }
     return
   }
-  if (busy.value || event.button !== 0 || replacement.value) return
-  if (event.target instanceof HTMLTextAreaElement) return
-  if (!tool && !textDraft.value) {
-    if (viewport.beginPan(event)) event.preventDefault()
-    return
-  }
+  if (!primary || busy.value || !imageReady.value || replacement.value) return
   const point = pointerPoint(event)
   const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   if (textDraft.value) {
@@ -846,11 +859,22 @@ function handleKey(event: KeyboardEvent) {
     event.preventDefault()
     return
   }
-  if (
-    textPending.value ||
-    (target instanceof Element && target.closest('input, textarea, select, [contenteditable]'))
-  )
+  if (target instanceof Element && target.closest('input, textarea, select, [contenteditable]'))
     return
+  if (
+    event.key === ' ' &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    displayed.value &&
+    !gesture.value &&
+    (spaceHeld.value || editorSurface.value?.matches(':hover'))
+  ) {
+    if (!(target instanceof HTMLButtonElement) || usedSpaceToPan) event.preventDefault()
+    spaceHeld.value = true
+    return
+  }
+  if (textPending.value) return
   const key = event.key.toLowerCase()
   if (
     event.ctrlKey &&
@@ -870,9 +894,22 @@ function handleKey(event: KeyboardEvent) {
   }
 }
 
+function handleKeyUp(event: KeyboardEvent) {
+  if (event.key !== ' ' || !spaceHeld.value) return
+  if (usedSpaceToPan) event.preventDefault()
+  clearSpace()
+}
+
+function clearSpace() {
+  spaceHeld.value = false
+  usedSpaceToPan = false
+}
+
 onMounted(() => {
   mounted = true
   window.addEventListener('keydown', handleKey)
+  window.addEventListener('keyup', handleKeyUp)
+  window.addEventListener('blur', clearSpace)
   window.addEventListener('wheel', handleWheel, { capture: true, passive: false })
 })
 
@@ -880,6 +917,8 @@ onUnmounted(() => {
   mounted = false
   window.clearTimeout(replacementTimer)
   window.removeEventListener('keydown', handleKey)
+  window.removeEventListener('keyup', handleKeyUp)
+  window.removeEventListener('blur', clearSpace)
   window.removeEventListener('wheel', handleWheel, true)
 })
 </script>
@@ -895,7 +934,11 @@ onUnmounted(() => {
         <div
           ref="editor-surface"
           class="editor-surface"
-          :class="{ 'is-panning': panning }"
+          :class="{
+            'is-panning': panning,
+            'is-movable': !activeTool || spaceHeld,
+            'is-text-tool': activeTool === 'text',
+          }"
           :style="surfaceStyle"
           @pointerdown="beginDrag"
           @pointermove="moveDrag"
@@ -903,7 +946,7 @@ onUnmounted(() => {
           @pointercancel="cancelDrag"
           @lostpointercapture="cancelDrag"
           @auxclick.middle.prevent
-          @dblclick="editSelectedText"
+          @dblclick="!spaceHeld && editSelectedText()"
         >
           <div ref="image-layer" class="editor-image-layer" role="img" aria-label="当前成图" />
           <AnnotationPreview v-if="vectorDraft" :mark="vectorDraft" :view-box="viewBox" />
@@ -918,11 +961,6 @@ onUnmounted(() => {
           <svg
             v-if="displayed"
             class="editor-markup"
-            :class="{
-              'is-drawing': activeTool,
-              'is-text': activeTool === 'text',
-              'is-browsable': !activeTool,
-            }"
             :viewBox="viewBox"
             preserveAspectRatio="none"
             aria-hidden="true"
@@ -972,20 +1010,26 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div ref="toolbar" class="editor-toolbar" :style="toolbarPosition" aria-label="截图工具条">
+    <div
+      ref="toolbar"
+      class="editor-toolbar"
+      :class="{ 'is-dragging': toolbarDragging }"
+      :style="toolbarPosition"
+      aria-label="截图工具条"
+      @pointerdown="beginToolbarDrag"
+      @pointermove="toolbarDrag.move"
+      @pointerup="toolbarDrag.complete"
+      @pointercancel="toolbarDrag.cancel"
+      @lostpointercapture="toolbarDrag.cancel"
+    >
       <div class="editor-tools" aria-label="标注工具">
         <button
           v-if="anchor && workArea"
           type="button"
           class="toolbox-button is-icon editor-toolbar-grip"
-          :class="{ 'is-dragging': toolbarDragging }"
           aria-label="移动截图工具条"
           title="拖动工具条 · 方向键微调 · 双击复位"
           @pointerdown="toolbarDrag.begin"
-          @pointermove="toolbarDrag.move"
-          @pointerup="toolbarDrag.complete"
-          @pointercancel="toolbarDrag.cancel"
-          @lostpointercapture="toolbarDrag.cancel"
           @keydown="toolbarDrag.nudge"
           @dblclick="toolbarDrag.reset"
         >
@@ -993,14 +1037,13 @@ onUnmounted(() => {
         </button>
         <button
           type="button"
-          class="toolbox-button is-icon"
-          aria-label="移动图片或选择标注"
+          class="toolbox-button editor-move"
           title="拖动移动图片 · 滚轮缩放 · 单击选择标注"
           :aria-pressed="!activeTool && !ocrOpen"
-          :disabled="actionsDisabled"
+          :disabled="!displayed || Boolean(gesture) || textPending"
           @click="chooseSelection"
         >
-          <ToolboxIcon name="cursor" />
+          <ToolboxIcon name="move" />移动图片
         </button>
         <button
           v-for="tool in tools"
@@ -1008,7 +1051,7 @@ onUnmounted(() => {
           type="button"
           class="toolbox-button is-icon"
           :aria-label="tool.label"
-          :title="`${tool.label} · 中键拖动图片 · 滚轮缩放`"
+          :title="`${tool.label} · 空格＋左键或中键拖动图片 · 滚轮缩放`"
           :aria-pressed="activeTool === tool.id"
           :disabled="actionsDisabled"
           @click="chooseTool(tool.id)"
@@ -1188,6 +1231,8 @@ onUnmounted(() => {
 
 .editor-surface {
   position: absolute;
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .editor-image-layer,
@@ -1211,22 +1256,18 @@ onUnmounted(() => {
 
 .editor-markup {
   stroke: none;
-  touch-action: none;
+  pointer-events: none;
 }
 
-.editor-markup.is-drawing {
-  cursor: crosshair;
-}
-
-.editor-markup.is-text {
+.editor-surface.is-text-tool {
   cursor: text;
 }
 
-.editor-markup.is-browsable {
+.editor-surface.is-movable {
   cursor: grab;
 }
 
-.editor-surface.is-panning .editor-markup,
+.editor-surface.is-panning,
 .editor-surface.is-panning :deep(.annotation-text-input) {
   cursor: grabbing;
 }
@@ -1283,14 +1324,18 @@ onUnmounted(() => {
 }
 
 .editor-toolbar .editor-toolbar-grip {
-  min-width: 24px;
+  min-width: 34px;
   color: var(--muted-ink);
   cursor: grab;
   touch-action: none;
 }
 
-.editor-toolbar .editor-toolbar-grip.is-dragging {
+.editor-toolbar.is-dragging .editor-toolbar-grip {
   cursor: grabbing;
+}
+
+.editor-toolbar .editor-move {
+  white-space: nowrap;
 }
 
 .editor-toolbar .editor-zoom {
@@ -1333,7 +1378,16 @@ onUnmounted(() => {
   position: absolute;
   z-index: 3;
   overflow: auto;
+  cursor: grab;
   pointer-events: auto;
+}
+
+.is-overlay-editor .editor-toolbar.is-dragging {
+  cursor: grabbing;
+}
+
+.is-overlay-editor .editor-toolbar :deep(.annotation-options) {
+  cursor: default;
 }
 
 .is-overlay-editor .editor-ocr {

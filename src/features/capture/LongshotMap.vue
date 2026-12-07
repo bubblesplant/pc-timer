@@ -15,8 +15,10 @@ const props = defineProps<{
 const { preview, loading, error, retry } = useLongshotPreview(
   () => props.snapshot,
   () => !props.paused,
+  () => props.axis,
 )
 const stage = useTemplateRef<HTMLDivElement>('map-stage')
+const content = useTemplateRef<HTMLDivElement>('map-content')
 const stageSize = shallowRef<Pick<Rect, 'width' | 'height'>>()
 watchPostEffect((onCleanup) => {
   if (!stage.value) return
@@ -28,12 +30,12 @@ watchPostEffect((onCleanup) => {
   observer.observe(stage.value)
   onCleanup(() => observer.disconnect())
 })
+watchPostEffect(() => {
+  const container = content.value
+  const canvas = preview.value?.atlas.canvas
+  if (container && canvas && container.firstChild !== canvas) container.replaceChildren(canvas)
+})
 
-const layout = computed(() =>
-  stageSize.value && preview.value
-    ? fitLongshotMap(stageSize.value, preview.value, props.axis)
-    : null,
-)
 const viewport = computed(() => {
   const image = preview.value
   const { snapshot, selection, axis } = props
@@ -44,6 +46,39 @@ const marker = computed<{ longshotId: string; rect: Rect } | null>((previous) =>
   if (!image || image.longshotId !== props.snapshot?.longshotId) return null
   if (viewport.value) return { longshotId: image.longshotId, rect: viewport.value }
   return previous?.longshotId === image.longshotId ? previous : null
+})
+const layout = computed(() =>
+  stageSize.value && preview.value
+    ? fitLongshotMap(
+        stageSize.value,
+        preview.value,
+        props.axis,
+        props.selection,
+        marker.value?.rect,
+      )
+    : null,
+)
+function mapTransform(left: number, top: number, scale: number) {
+  return `translate(${left}px, ${top}px) scale(${scale})`
+}
+
+const contentStyle = computed(() => {
+  const image = preview.value
+  const map = layout.value
+  if (!image || !map) return undefined
+  return {
+    width: `${image.widthPx}px`,
+    height: `${image.heightPx}px`,
+    transform: mapTransform(map.x, map.y, map.scale),
+  }
+})
+const markerStyle = computed(() => {
+  const rect = marker.value?.rect
+  const map = layout.value
+  if (!rect || !map) return undefined
+  return {
+    transform: mapTransform(map.x + rect.x * map.scale, map.y + rect.y * map.scale, map.scale),
+  }
 })
 const caption = computed(() => {
   if (!preview.value) return ''
@@ -59,22 +94,18 @@ const caption = computed(() => {
 <template>
   <figure class="longshot-map" aria-label="长截图小地图" :aria-busy="loading">
     <div ref="map-stage" class="longshot-map-stage">
-      <svg v-if="preview && layout" class="longshot-map-image" :aria-label="caption" role="img">
-        <g
+      <div v-if="preview && layout" class="longshot-map-image" :aria-label="caption" role="img">
+        <div
+          ref="map-content"
           class="longshot-map-content"
-          :style="{ transform: `translate(${layout.x}px, ${layout.y}px) scale(${layout.scale})` }"
-        >
-          <image
-            :href="preview.url"
-            :width="preview.widthPx"
-            :height="preview.heightPx"
-            preserveAspectRatio="none"
-          />
+          :style="contentStyle"
+          aria-hidden="true"
+        />
+        <svg v-if="marker" class="longshot-map-frame" aria-hidden="true">
           <g
-            v-if="marker"
             class="longshot-map-marker"
             :class="{ 'is-unlocated': !viewport }"
-            :style="{ transform: `translate(${marker.rect.x}px, ${marker.rect.y}px)` }"
+            :style="markerStyle"
           >
             <rect
               class="longshot-map-outline"
@@ -89,8 +120,8 @@ const caption = computed(() => {
               vector-effect="non-scaling-stroke"
             />
           </g>
-        </g>
-      </svg>
+        </svg>
+      </div>
     </div>
     <span v-if="(!preview || !layout) && !error" class="longshot-map-empty">正在生成预览…</span>
     <button
@@ -108,7 +139,7 @@ const caption = computed(() => {
 
 <style scoped>
 .longshot-map {
-  --map-slide: 120ms ease-out;
+  --map-slide: 80ms linear;
 
   position: relative;
   display: grid;
@@ -126,15 +157,21 @@ const caption = computed(() => {
 .longshot-map-stage {
   position: absolute;
   inset: 6px;
+  overflow: hidden;
   pointer-events: none;
 }
 
-.longshot-map-image {
-  display: block;
+.longshot-map-image,
+.longshot-map-frame {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  min-height: 0;
-  overflow: visible;
+}
+
+.longshot-map-content {
+  position: absolute;
+  overflow: hidden;
 }
 
 .longshot-map-content,

@@ -65,3 +65,27 @@ it('anchors the growing map on its starting edge and fits without stretching', (
   expect(horizontal.y * 2 + horizontal.scale * 982).toBeCloseTo(strip.height)
   expect(fitLongshotMap({ ...panel, height: 0 }, vertical, 'vertical')).toBeNull()
 })
+
+it('keeps a very long capture readable and follows its viewport on either axis', () => {
+  const panel = { width: 210, height: 480 }
+  const image = { widthPx: 600, heightPx: 9_000 }
+  const middle = { x: 0, y: 5_000, ...selection }
+  const scale = panel.width / selection.width
+  const layout = fitLongshotMap(panel, image, 'vertical', selection, middle)!
+  expect(layout.scale).toBeCloseTo(scale)
+  expect(layout.x).toBeCloseTo(0)
+  expect(layout.y + (middle.y + middle.height / 2) * scale).toBeCloseTo(panel.height / 2)
+
+  const end = { ...middle, y: image.heightPx - selection.height }
+  const tail = fitLongshotMap(panel, image, 'vertical', selection, end)!
+  expect(tail.y + image.heightPx * scale).toBeCloseTo(panel.height)
+  expect(fitLongshotMap(panel, image, 'vertical', selection, { ...middle, y: 0 })!.y).toBe(0)
+
+  const strip = { width: panel.height, height: panel.width }
+  const wide = { widthPx: image.heightPx, heightPx: image.widthPx }
+  const horizontalView = { x: middle.y, y: 0, width: selection.height, height: selection.width }
+  const horizontal = fitLongshotMap(strip, wide, 'horizontal', horizontalView, horizontalView)!
+  expect(horizontal.scale).toBeCloseTo(scale)
+  expect(horizontal.x).toBeCloseTo(layout.y)
+  expect(horizontal.y).toBeCloseTo(layout.x)
+})

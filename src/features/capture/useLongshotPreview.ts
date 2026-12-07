@@ -1,8 +1,10 @@
-import type { LongshotSnapshot } from './captureMedia'
+import type { LongshotSnapshot, ScrollAxis } from './captureMedia'
+import type { LongshotAtlas } from './longshotAtlas'
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { readLongshotUrl, toolboxError } from '../toolbox/toolboxApi'
 import { isRetryableLongshotBusy, sameLongshotContent } from './captureMedia'
-import { decodePngPreview, usePngPreview } from './usePngPreview'
+import { appendLongshotStrip } from './longshotAtlas'
+import { decodePngPreview } from './usePngPreview'
 
 const maxEdgePx = 512
 const busyRetryDelays = [100, 180]
@@ -10,9 +12,9 @@ const busyRetryDelays = [100, 180]
 export function useLongshotPreview(
   snapshot: () => LongshotSnapshot | null,
   enabled: () => boolean,
+  axis: () => ScrollAxis,
 ) {
-  const { replace } = usePngPreview()
-  const preview = shallowRef<(LongshotSnapshot & { url: string }) | null>(null)
+  const preview = shallowRef<(LongshotSnapshot & { atlas: LongshotAtlas }) | null>(null)
   const loading = ref(false)
   const error = ref('')
   let requested: LongshotSnapshot | undefined
@@ -34,10 +36,10 @@ export function useLongshotPreview(
     })
   }
 
-  async function read(target: LongshotSnapshot, isCurrent: () => boolean) {
+  async function read(target: LongshotSnapshot, afterSections: number, isCurrent: () => boolean) {
     for (let attempt = 0; isCurrent(); attempt++) {
       try {
-        return await readLongshotUrl(target.longshotId, target.sections, maxEdgePx)
+        return await readLongshotUrl(target.longshotId, afterSections, target.sections, maxEdgePx)
       } catch (failure) {
         const delay = busyRetryDelays[attempt]
         if (!isRetryableLongshotBusy(failure) || delay === undefined) throw failure
@@ -57,28 +59,38 @@ export function useLongshotPreview(
     )
       return
 
+    const direction = axis()
+    const previous = preview.value
     pending = true
     loading.value = true
     error.value = ''
     requested = target
-    const isSameSession = () => !disposed && target.longshotId === snapshot()?.longshotId
-    const isCurrent = () => !disposed && sameLongshotContent(target, snapshot())
+    const isSameSession = () =>
+      !disposed && target.longshotId === snapshot()?.longshotId && axis() === direction
+    const isCurrent = () => isSameSession() && sameLongshotContent(target, snapshot())
     try {
-      const next = await read(target, () => isCurrent() && enabled())
+      const next = await read(target, previous?.sections ?? 0, () => isCurrent() && enabled())
       if (!next) {
         if (isCurrent()) requested = undefined
         return
       }
-      if (!isSameSession()) {
-        replace(next, false)
+      if (!isSameSession() || !enabled()) {
+        URL.revokeObjectURL(next)
+        if (isCurrent()) requested = undefined
         return
       }
       const image = await decodePngPreview(next)
-      const show = isSameSession()
-      replace(image.src, show)
-      if (show) preview.value = { ...target, url: image.src }
+      try {
+        if (isSameSession() && enabled()) {
+          const atlas = appendLongshotStrip(previous?.atlas, image, target, direction)
+          preview.value = { ...target, atlas }
+        } else if (isCurrent()) requested = undefined
+      } finally {
+        URL.revokeObjectURL(image.src)
+      }
     } catch (failure) {
-      if (isCurrent()) error.value = toolboxError(failure, '暂时无法刷新长图预览。')
+      if (isCurrent() && enabled()) error.value = toolboxError(failure, '暂时无法刷新长图预览。')
+      else if (isCurrent()) requested = undefined
     } finally {
       pending = false
       if (!disposed) {
@@ -89,13 +101,12 @@ export function useLongshotPreview(
   }
 
   watch(
-    [() => snapshot()?.longshotId, () => snapshot()?.sections],
-    ([id], [previousId]) => {
+    [() => snapshot()?.longshotId, () => snapshot()?.sections, axis],
+    ([id, , direction], [previousId, , previousDirection]) => {
       skipRetryDelay?.()
-      if (id !== previousId) {
+      if (id !== previousId || direction !== previousDirection) {
         requested = undefined
         preview.value = null
-        replace()
       }
       error.value = ''
       void refresh()

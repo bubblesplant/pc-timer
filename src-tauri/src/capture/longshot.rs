@@ -131,13 +131,6 @@ impl Stitch {
         }
         image
     }
-
-    fn preview(&self, expected_sections: usize) -> Result<preview::Tiles, CommandError> {
-        if self.chunks.len() != expected_sections {
-            return Err(CommandError::stale("长截图拼接内容已变化，请刷新预览。"));
-        }
-        Ok(preview::Tiles::new(self))
-    }
 }
 
 pub(super) struct Longshot {
@@ -190,7 +183,46 @@ impl Longshot {
     }
 }
 
-type SharedLongshot = Arc<Mutex<Longshot>>;
+pub(super) struct ActiveLongshot {
+    state: Mutex<Longshot>,
+    committed: Mutex<preview::Committed>,
+}
+
+impl ActiveLongshot {
+    pub(super) fn new(shot: Longshot) -> Self {
+        let committed = preview::Committed::new(shot.stitch.axis, shot.stitch.chunks[0].clone());
+        Self {
+            state: Mutex::new(shot),
+            committed: Mutex::new(committed),
+        }
+    }
+
+    fn add(
+        &self,
+        state: &mut Longshot,
+        frame: &RgbaImage,
+    ) -> Result<LongshotSnapshot, CommandError> {
+        let snapshot = state.add(frame);
+        if snapshot.alignment == Match::Added {
+            self.committed
+                .lock()
+                .map_err(|_| CommandError::io("无法更新长截图预览。"))?
+                .push(state.stitch.chunks[snapshot.sections - 1].clone());
+        }
+        Ok(snapshot)
+    }
+
+    fn preview(
+        &self,
+        after_sections: usize,
+        expected_sections: usize,
+    ) -> Result<preview::Tiles, CommandError> {
+        self.committed
+            .lock()
+            .map_err(|_| CommandError::io("无法读取长截图预览。"))?
+            .tiles(after_sections, expected_sections)
+    }
+}
 
 fn try_shot(shot: &Mutex<Longshot>) -> Result<std::sync::MutexGuard<'_, Longshot>, CommandError> {
     shot.try_lock().map_err(|error| match error {
@@ -202,7 +234,7 @@ fn try_shot(shot: &Mutex<Longshot>) -> Result<std::sync::MutexGuard<'_, Longshot
 fn find(
     window: &WebviewWindow,
     longshot_id: &str,
-) -> Result<(LiveSelection, SharedLongshot), CommandError> {
+) -> Result<(LiveSelection, Arc<ActiveLongshot>), CommandError> {
     let manager = window.state::<CaptureManager>();
     let registered = registry(&manager)?;
     let live = registered
@@ -275,10 +307,10 @@ pub(crate) async fn longshot_step(
 ) -> Result<LongshotSnapshot, CommandError> {
     let (selection, shot) = find(&window, &request.longshot_id)?;
     async_runtime::spawn_blocking(move || {
-        let mut shot = try_shot(&shot)?;
-        shot.expect(request.expected_revision)?;
+        let mut state = try_shot(&shot.state)?;
+        state.expect(request.expected_revision)?;
         let frame = selection.sample()?;
-        Ok(shot.add(&frame))
+        shot.add(&mut state, &frame)
     })
     .await
     .map_err(|_| CommandError::io("滚动画面采样未完成。"))?
@@ -288,6 +320,7 @@ pub(crate) async fn longshot_step(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PreviewRequest {
     longshot_id: String,
+    after_sections: usize,
     expected_sections: usize,
     max_edge_px: u32,
 }
@@ -297,8 +330,8 @@ pub(crate) async fn longshot_preview(
     window: WebviewWindow,
     request: PreviewRequest,
 ) -> Result<Response, CommandError> {
-    if request.max_edge_px == 0 {
-        return Err(CommandError::invalid("长截图预览尺寸必须大于零。"));
+    if request.max_edge_px == 0 || request.after_sections >= request.expected_sections {
+        return Err(CommandError::invalid("长截图预览范围或尺寸无效。"));
     }
     let (selection, shot) = find(&window, &request.longshot_id)?;
     let app = window.app_handle().clone();
@@ -314,7 +347,7 @@ pub(crate) async fn longshot_preview(
         if selection.is_cancelled() {
             return Err(no_session());
         }
-        let tiles = try_shot(&shot)?.stitch.preview(request.expected_sections)?;
+        let tiles = shot.preview(request.after_sections, request.expected_sections)?;
         let png = tiles.encode(request.max_edge_px)?;
         if selection.is_cancelled() {
             return Err(no_session());
@@ -333,7 +366,7 @@ pub(crate) async fn longshot_finish(
     let (selection, shot) = find(&window, &request.longshot_id)?;
     let for_render = shot.clone();
     let image = async_runtime::spawn_blocking(move || {
-        let mut shot = try_shot(&for_render)?;
+        let mut shot = try_shot(&for_render.state)?;
         shot.expect(request.expected_revision)?;
         let image = shot.stitch.render();
         shot.finishing = true;
@@ -343,7 +376,7 @@ pub(crate) async fn longshot_finish(
     .map_err(|_| CommandError::io("生成长截图的任务异常退出。"))??;
     let result = live::leave(&window, &selection, Some(image)).await;
     if result.is_err()
-        && let Ok(mut shot) = shot.lock()
+        && let Ok(mut shot) = shot.state.lock()
     {
         shot.finishing = false;
     }
@@ -416,18 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn preview_version_changes_only_with_new_chunks() {
-        let page = page(48, 105);
-        let view = |offset| imageops::crop_imm(&page, 0, offset, 48, 70).to_image();
-        let first = view(0);
-        let mut stitch = Stitch::new(Axis::Vertical, first.clone());
-        let initial = stitch.preview(1).unwrap();
-
-        assert_eq!(stitch.append(&first), Match::Unchanged);
-        assert!(stitch.preview(1).is_ok());
-        assert_eq!(stitch.append(&view(35)), Match::Added);
-        assert!(matches!(stitch.preview(1), Err(error) if error.code == "STALE_REVISION"));
-
+    fn serves_only_the_requested_committed_stripes_without_locking_sampling() {
         let decode = |tiles: preview::Tiles| {
             image::load_from_memory_with_format(
                 &tiles.encode(512).unwrap(),
@@ -436,8 +458,28 @@ mod tests {
             .unwrap()
             .to_rgba8()
         };
-        assert_eq!(decode(initial), first);
-        assert_eq!(decode(stitch.preview(2).unwrap()), page);
+        for axis in [Axis::Vertical, Axis::Horizontal] {
+            let (width, height) = axis.orient(48, 105);
+            let (view_width, view_height) = axis.orient(48, 70);
+            let page = page(width, height);
+            let view = |offset| {
+                let (left, top) = axis.orient(0, offset);
+                imageops::crop_imm(&page, left, top, view_width, view_height).to_image()
+            };
+            let first = view(0);
+            let shot = ActiveLongshot::new(Longshot::new("test".to_owned(), axis, first.clone()));
+            let mut state = try_shot(&shot.state).unwrap();
+            assert_eq!(shot.add(&mut state, &first).unwrap().sections, 1);
+            assert!(shot.preview(1, 2).is_err());
+            assert_eq!(shot.add(&mut state, &view(35)).unwrap().sections, 2);
+
+            assert_eq!(decode(shot.preview(0, 1).unwrap()), first);
+            assert_eq!(decode(shot.preview(1, 2).unwrap()), axis.tail(&page, 35));
+            assert_eq!(decode(shot.preview(0, 2).unwrap()), page);
+            assert!(shot.preview(2, 2).is_err());
+            assert!(shot.preview(2, 3).is_err());
+            assert_eq!(state.stitch.render(), page);
+        }
     }
 
     #[test]
