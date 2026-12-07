@@ -9,6 +9,8 @@ const {
   autoCheck,
   checked,
   pending,
+  installProgress,
+  downloadPercent,
   error,
   preferenceWarning,
   canCheck,
@@ -20,6 +22,19 @@ const {
 } = props.controller
 
 const modeLabel = { installed: '安装版', portable: '便携版', unavailable: '未启用更新' }
+const sizeUnits = ['B', 'KB', 'MB', 'GB']
+const sizeFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+
+function formatDownloadSize(bytes: number) {
+  let size = bytes
+  let unit = 0
+  while (size >= 1000 && unit < sizeUnits.length - 1) {
+    size /= 1000
+    unit += 1
+  }
+  return `${sizeFormat.format(size)} ${sizeUnits[unit]}`
+}
+
 const guidance = computed(() => {
   if (!props.desktop) return '这是网页预览，请在 Windows 桌面版检查更新。'
   if (info.value?.mode === 'portable') return '便携版需手动更新：下载新版 ZIP，解压后运行。'
@@ -29,9 +44,33 @@ const guidance = computed(() => {
 const status = computed(() => {
   if (pending.value === 'info') return '正在读取当前版本…'
   if (pending.value === 'check') return '正在检查更新…'
-  if (pending.value === 'install') return '正在下载并验证更新，请稍候…'
+  if (pending.value === 'install') {
+    switch (installProgress.value?.phase) {
+      case 'downloading':
+        return '正在下载更新…'
+      case 'verifying':
+        return '正在校验更新签名…'
+      case 'installing':
+        return '正在启动安装程序，应用即将退出…'
+      default:
+        return '正在准备下载…'
+    }
+  }
   if (available.value) return `发现新版本 v${available.value.version}`
   return checked.value ? '已是最新版本。' : ''
+})
+const showDownload = computed(
+  () =>
+    pending.value === 'install' &&
+    (!installProgress.value || installProgress.value.phase === 'downloading'),
+)
+const downloadSize = computed(() => {
+  const progress = installProgress.value
+  if (progress?.phase !== 'downloading') return ''
+  const downloaded = formatDownloadSize(progress.downloadedBytes)
+  if (downloadPercent.value === undefined || progress.totalBytes === null)
+    return `已下载 ${downloaded}`
+  return `已下载 ${downloaded} / ${formatDownloadSize(progress.totalBytes)}`
 })
 </script>
 
@@ -55,6 +94,21 @@ const status = computed(() => {
     </label>
     <p v-if="preferenceWarning" class="toolbox-warning" role="status">{{ preferenceWarning }}</p>
     <p v-if="status" class="update-status" role="status">{{ status }}</p>
+    <div v-if="showDownload" class="update-download">
+      <progress
+        class="update-progress"
+        max="100"
+        :value.attr="downloadPercent"
+        aria-label="更新下载进度"
+        :aria-valuetext="
+          downloadPercent === undefined ? undefined : `${downloadPercent}%，${downloadSize}`
+        "
+      />
+      <p v-if="downloadSize" class="update-download-size">
+        <span>{{ downloadSize }}</span>
+        <strong v-if="downloadPercent !== undefined">{{ downloadPercent }}%</strong>
+      </p>
+    </div>
     <p v-if="error" class="toolbox-warning" role="alert">{{ error }}</p>
     <details v-if="available?.notes" class="update-notes">
       <summary>查看更新说明</summary>
@@ -153,6 +207,49 @@ const status = computed(() => {
 .update-notes {
   color: var(--primary-ink);
   font-size: 13px;
+}
+
+.update-download {
+  display: grid;
+  max-width: 420px;
+  gap: 4px;
+}
+
+.update-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  accent-color: var(--primary-ink);
+}
+
+.update-progress:not(:indeterminate) {
+  appearance: none;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.update-progress::-webkit-progress-bar {
+  background: var(--bookmark);
+}
+
+.update-progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--primary-ink);
+}
+
+.update-download-size {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin: 0;
+  color: var(--muted-ink);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-download-size strong {
+  color: var(--primary-ink);
 }
 
 .update-notes summary {

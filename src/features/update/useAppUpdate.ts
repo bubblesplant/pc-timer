@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { computed, ref, shallowRef } from 'vue'
 import { readPreference, writePreference } from '../../lib/preferences'
 import { toolboxError } from '../toolbox/toolboxApi'
@@ -13,6 +13,11 @@ interface AvailableUpdate {
   notes: string | null
 }
 
+export type UpdateProgressEvent =
+  | { phase: 'downloading'; downloadedBytes: number; totalBytes: number | null }
+  | { phase: 'verifying' }
+  | { phase: 'installing' }
+
 const autoCheckKey = 'pc-timer:auto-check-updates'
 
 export type UpdateController = ReturnType<typeof useAppUpdate>
@@ -23,6 +28,15 @@ export function useAppUpdate(desktop: boolean) {
   const autoCheck = ref(desktop && readPreference(autoCheckKey) !== 'false')
   const checked = ref(false)
   const pending = ref<'info' | 'check' | 'install' | 'downloads' | null>(null)
+  const installProgress = shallowRef<UpdateProgressEvent | null>(null)
+  const downloadPercent = computed(() => {
+    const progress = installProgress.value
+    if (progress?.phase !== 'downloading' || progress.totalBytes === null) return undefined
+    const { downloadedBytes, totalBytes } = progress
+    if (totalBytes <= 0 || downloadedBytes > totalBytes) return undefined
+    if (downloadedBytes === totalBytes) return 100
+    return Math.min(99, Math.floor((downloadedBytes / totalBytes) * 100))
+  })
   const error = ref('')
   const preferenceWarning = ref('')
   const canCheck = computed(
@@ -72,14 +86,24 @@ export function useAppUpdate(desktop: boolean) {
     if (!desktop || pending.value || (action === 'install' && !canInstall.value)) return
     pending.value = action
     error.value = ''
+    let settled = false
     try {
-      await invoke(action === 'install' ? 'update_install' : 'update_download_page')
+      if (action === 'install') {
+        const progress = new Channel<UpdateProgressEvent>((event) => {
+          if (!settled) installProgress.value = event
+        })
+        await invoke('update_install', { progress })
+      } else {
+        await invoke('update_download_page')
+      }
     } catch (failure) {
       error.value = toolboxError(
         failure,
         action === 'install' ? '无法安装更新，请重试。' : '无法打开官方下载页面。',
       )
     } finally {
+      settled = true
+      installProgress.value = null
       pending.value = null
     }
   }
@@ -90,6 +114,8 @@ export function useAppUpdate(desktop: boolean) {
     autoCheck,
     checked,
     pending,
+    installProgress,
+    downloadPercent,
     error,
     preferenceWarning,
     canCheck,

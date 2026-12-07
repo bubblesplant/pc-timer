@@ -1,9 +1,9 @@
 mod windows;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Url, WebviewWindow, async_runtime};
+use tauri::{AppHandle, Manager, Url, WebviewWindow, async_runtime, ipc::Channel};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 
@@ -14,6 +14,7 @@ const RELEASE_DOWNLOADS: &str = "https://github.com/bubblesplant/pc-timer/releas
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(240);
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(crate) struct AppUpdate {
@@ -39,6 +40,52 @@ pub(crate) struct UpdateInfo {
 pub(crate) struct AvailableUpdate {
     version: String,
     notes: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "phase",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum InstallProgress {
+    Downloading {
+        downloaded_bytes: u64,
+        total_bytes: Option<u64>,
+    },
+    Verifying,
+    Installing,
+}
+
+#[derive(Default)]
+struct DownloadProgress {
+    downloaded_bytes: u64,
+    last_report: Option<Instant>,
+}
+
+impl DownloadProgress {
+    fn receive(
+        &mut self,
+        chunk_bytes: usize,
+        total_bytes: Option<u64>,
+        now: Instant,
+    ) -> Option<InstallProgress> {
+        self.downloaded_bytes += chunk_bytes as u64;
+        let total_bytes = total_bytes.filter(|&total| total > 0 && total >= self.downloaded_bytes);
+        if total_bytes != Some(self.downloaded_bytes)
+            && self
+                .last_report
+                .is_some_and(|previous| now.duration_since(previous) < PROGRESS_INTERVAL)
+        {
+            return None;
+        }
+
+        self.last_report = Some(now);
+        Some(InstallProgress::Downloading {
+            downloaded_bytes: self.downloaded_bytes,
+            total_bytes,
+        })
+    }
 }
 
 fn require_main(window: &WebviewWindow) -> Result<&AppHandle, CommandError> {
@@ -184,7 +231,10 @@ pub(crate) async fn update_check(
 }
 
 #[tauri::command]
-pub(crate) async fn update_install(window: WebviewWindow) -> Result<(), CommandError> {
+pub(crate) async fn update_install(
+    window: WebviewWindow,
+    progress: Channel<InstallProgress>,
+) -> Result<(), CommandError> {
     let app = require_main(&window)?;
     require_installed(app)?;
     require_idle(app)?;
@@ -197,8 +247,18 @@ pub(crate) async fn update_install(window: WebviewWindow) -> Result<(), CommandE
         .clone()
         .ok_or_else(|| CommandError::stale("请先检查更新。"))?;
     update.timeout = Some(DOWNLOAD_TIMEOUT);
+    let mut download = DownloadProgress::default();
     let bytes = update
-        .download(|_, _| {}, || {})
+        .download(
+            |chunk_bytes, total_bytes| {
+                if let Some(event) = download.receive(chunk_bytes, total_bytes, Instant::now()) {
+                    let _ = progress.send(event);
+                }
+            },
+            || {
+                let _ = progress.send(InstallProgress::Verifying);
+            },
+        )
         .await
         .map_err(package_error)?;
 
@@ -214,6 +274,7 @@ pub(crate) async fn update_install(window: WebviewWindow) -> Result<(), CommandE
             return Err(CommandError::cancelled("已取消安装，截图仍保留。"));
         }
     }
+    let _ = progress.send(InstallProgress::Installing);
     async_runtime::spawn_blocking(move || update.install(bytes).map_err(package_error))
         .await
         .map_err(|_| CommandError::io("更新安装任务未能完成。"))?
@@ -266,6 +327,46 @@ mod tests {
         assert_eq!(
             package_error(Error::MissingSignedVersion).code,
             "PERMISSION_DENIED"
+        );
+    }
+
+    #[test]
+    fn download_reports_are_cumulative_and_never_hide_the_final_known_chunk() {
+        let mut download = DownloadProgress::default();
+        let start = Instant::now();
+        assert_eq!(
+            serde_json::to_value(download.receive(2, Some(8), start)).unwrap(),
+            serde_json::json!({ "phase": "downloading", "downloadedBytes": 2, "totalBytes": 8 })
+        );
+        assert!(download.receive(3, Some(8), start).is_none());
+        assert_eq!(
+            serde_json::to_value(download.receive(3, Some(8), start)).unwrap(),
+            serde_json::json!({ "phase": "downloading", "downloadedBytes": 8, "totalBytes": 8 })
+        );
+    }
+
+    #[test]
+    fn progress_reports_unknown_lengths_and_separate_installation_phases() {
+        let mut download = DownloadProgress::default();
+        let start = Instant::now();
+        for (index, total_bytes) in [None, Some(0), Some(1)].into_iter().enumerate() {
+            let now = start + PROGRESS_INTERVAL * index as u32;
+            assert_eq!(
+                serde_json::to_value(download.receive(2, total_bytes, now)).unwrap(),
+                serde_json::json!({
+                    "phase": "downloading",
+                    "downloadedBytes": 2 * (index + 1),
+                    "totalBytes": null
+                })
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(InstallProgress::Verifying).unwrap(),
+            serde_json::json!({ "phase": "verifying" })
+        );
+        assert_eq!(
+            serde_json::to_value(InstallProgress::Installing).unwrap(),
+            serde_json::json!({ "phase": "installing" })
         );
     }
 }
