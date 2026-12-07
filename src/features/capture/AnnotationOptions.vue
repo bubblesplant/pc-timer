@@ -122,11 +122,11 @@ function keepTextFocus(event: PointerEvent) {
       {{
         tool === 'mosaic'
           ? mosaicMode === 'rectangle'
-            ? '滚轮调像素块 · 框选范围不变'
-            : '滚轮调笔刷粗细'
+            ? '此处滚轮调像素块 · 框选范围不变'
+            : '此处滚轮调笔刷粗细'
           : tool === 'text'
-            ? '滚轮调字号'
-            : '滚轮调线宽'
+            ? '此处滚轮调字号'
+            : '此处滚轮调线宽'
       }}
     </span>
   </fieldset>

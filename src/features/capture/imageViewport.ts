@@ -3,6 +3,8 @@ import type { Size } from './geometry'
 import { clamp } from './geometry'
 
 const zoomPerStep = 1.25
+const minScale = 0.25
+const visibleEdge = 48
 
 export function maxImageViewportScale(initial: Rect, image: Size): number {
   if (initial.width <= 0 || initial.height <= 0) return 2
@@ -10,8 +12,8 @@ export function maxImageViewportScale(initial: Rect, image: Size): number {
 }
 
 function panAxis(position: number, size: number, viewportStart: number, viewportSize: number) {
-  const opposite = viewportStart + viewportSize - size
-  return clamp(position, Math.min(viewportStart, opposite), Math.max(viewportStart, opposite))
+  const visible = Math.min(size, viewportSize, visibleEdge)
+  return clamp(position, viewportStart + visible - size, viewportStart + viewportSize - visible)
 }
 
 export function panImageViewport(current: Rect, viewport: Rect, delta: Point): Rect {
@@ -40,9 +42,8 @@ export function zoomImageViewport(
     return current
 
   const currentScale = current.width / initial.width
-  const scale = clamp(currentScale * zoomPerStep ** wheelSteps, 1, Math.max(1, maxScale))
-  if (scale <= 1 + Number.EPSILON) return initial
-  if (scale === currentScale) return current
+  const scale = clamp(currentScale * zoomPerStep ** wheelSteps, minScale, Math.max(1, maxScale))
+  if (Math.abs(scale - currentScale) < Number.EPSILON) return current
 
   const ratio = scale / currentScale
   const offsetX = clamp(pointer.x - current.x, 0, current.width)
@@ -56,23 +57,13 @@ export function zoomImageViewport(
   return panImageViewport(next, viewport, { x: 0, y: 0 })
 }
 
-export function imageViewportBounds(workArea: Rect, toolbar?: Rect): Rect {
-  const bottom = workArea.y + workArea.height
-  if (
-    !toolbar?.width ||
-    !toolbar.height ||
-    toolbar.x >= workArea.x + workArea.width ||
-    toolbar.x + toolbar.width <= workArea.x ||
-    toolbar.y >= bottom ||
-    toolbar.y + toolbar.height <= workArea.y
-  )
-    return workArea
-
-  const gap = 8
-  const upperHeight = Math.max(0, toolbar.y - gap - workArea.y)
-  const lowerY = Math.min(bottom, toolbar.y + toolbar.height + gap)
-  const lowerHeight = bottom - lowerY
-  if (upperHeight >= lowerHeight && upperHeight > 0) return { ...workArea, height: upperHeight }
-  if (lowerHeight > 0) return { ...workArea, y: lowerY, height: lowerHeight }
-  return workArea
+export function clipImageViewport(image: Rect, viewport: Rect): Rect {
+  const x = Math.max(image.x, viewport.x)
+  const y = Math.max(image.y, viewport.y)
+  return {
+    x,
+    y,
+    width: Math.max(0, Math.min(image.x + image.width, viewport.x + viewport.width) - x),
+    height: Math.max(0, Math.min(image.y + image.height, viewport.y + viewport.height) - y),
+  }
 }

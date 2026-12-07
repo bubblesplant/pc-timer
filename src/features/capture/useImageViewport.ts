@@ -1,9 +1,10 @@
 import type { ImageRef, Point, Rect } from '../toolbox/toolboxApi'
 import type { Size } from './geometry'
-import { computed, shallowRef, watch } from 'vue'
-import { clamp, positionToolbar } from './geometry'
+import { computed, onScopeDispose, shallowRef, watch } from 'vue'
+import { fitEditorLayout } from './editorLayout'
+import { clamp } from './geometry'
 import {
-  imageViewportBounds,
+  clipImageViewport,
   maxImageViewportScale,
   panImageViewport,
   zoomImageViewport,
@@ -19,6 +20,7 @@ interface ViewportOptions {
 
 interface PanGesture {
   pointerId: number
+  target: Element
   start: Point
   origin: Rect
   moved: boolean
@@ -29,15 +31,13 @@ function rectStyle({ x, y, width, height }: Rect) {
 }
 
 const workspacePadding = 12
-const toolbarGap = 8
 const noMovement = { x: 0, y: 0 }
 
 export function useImageViewport(options: ViewportOptions) {
   const stageSize = shallowRef<Size>({ width: 0, height: 0 })
   const frame = shallowRef<Rect | null>(null)
   const pan = shallowRef<PanGesture | null>(null)
-  const zoomed = computed(() => frame.value !== null)
-  const panning = computed(() => pan.value?.moved ?? false)
+  const panning = computed(() => pan.value !== null)
   const imageSize = computed(() => ({
     width: options.image().widthPx,
     height: options.image().heightPx,
@@ -48,7 +48,14 @@ export function useImageViewport(options: ViewportOptions) {
     width: Math.max(1, stageSize.value.width - workspacePadding * 2),
     height: Math.max(1, stageSize.value.height - workspacePadding * 2),
   }))
+  const layout = computed(() => {
+    const anchor = options.anchor()
+    const workArea = options.workArea()
+    if (anchor && workArea) return fitEditorLayout(anchor, workArea, options.toolbarSize())
+  })
+  const restingToolbar = computed(() => layout.value?.toolbar)
   const initial = computed(() => {
+    if (layout.value) return layout.value.image
     const anchor = options.anchor()
     if (anchor) return anchor
     const area = inlineBounds.value
@@ -67,50 +74,11 @@ export function useImageViewport(options: ViewportOptions) {
       height,
     }
   })
-  const restingToolbar = computed(() => {
-    const workArea = options.workArea()
-    const anchor = options.anchor()
-    const size = options.toolbarSize()
-    if (!anchor || !workArea) return undefined
-    return { ...positionToolbar(anchor, workArea, size), ...size }
-  })
-  const zoomToolbar = computed(() => {
-    const resting = restingToolbar.value
-    const workArea = options.workArea()
-    if (!resting || !workArea) return undefined
-    const bottom = workArea.y + workArea.height - resting.height - toolbarGap
-    return { ...resting, y: Math.max(workArea.y + toolbarGap, bottom) }
-  })
-  const toolbarStyle = computed(() => {
-    const rect = zoomed.value ? zoomToolbar.value : restingToolbar.value
-    const workArea = options.workArea()
-    if (!rect || !workArea) return undefined
-    return {
-      left: `${rect.x}px`,
-      top: `${rect.y}px`,
-      maxWidth: `${Math.max(1, workArea.width - toolbarGap * 2)}px`,
-    }
-  })
-  const viewport = computed(() => {
-    const workArea = options.workArea()
-    return workArea ? imageViewportBounds(workArea, zoomToolbar.value) : inlineBounds.value
-  })
+  const viewport = computed(() => options.workArea() ?? inlineBounds.value)
   const imageRect = computed(() =>
     frame.value ? panImageViewport(frame.value, viewport.value, noMovement) : initial.value,
   )
-  const aperture = computed(() => {
-    const rect = imageRect.value
-    if (!zoomed.value) return rect
-    const bounds = viewport.value
-    const x = Math.max(rect.x, bounds.x)
-    const y = Math.max(rect.y, bounds.y)
-    return {
-      x,
-      y,
-      width: Math.min(rect.x + rect.width, bounds.x + bounds.width) - x,
-      height: Math.min(rect.y + rect.height, bounds.y + bounds.height) - y,
-    }
-  })
+  const aperture = computed(() => clipImageViewport(imageRect.value, viewport.value))
   const apertureStyle = computed(() => rectStyle(aperture.value))
   const surfaceStyle = computed(() => {
     const rect = imageRect.value
@@ -134,23 +102,23 @@ export function useImageViewport(options: ViewportOptions) {
   )
 
   watch(
-    [
-      () => options.image().assetId,
-      () => initial.value.x,
-      () => initial.value.y,
-      () => initial.value.width,
-      () => initial.value.height,
-    ],
-    () => {
-      frame.value = null
-      pan.value = null
-    },
+    [() => options.image().assetId, () => imageSize.value.width, () => imageSize.value.height],
+    reset,
   )
+  onScopeDispose(cancelPan)
+
+  function reset() {
+    cancelPan()
+    frame.value = null
+  }
+
+  function keepPlacement() {
+    frame.value ??= imageRect.value
+  }
 
   function zoom(event: WheelEvent) {
-    const { deltaY, deltaX, deltaMode, ctrlKey, shiftKey, altKey, metaKey } = event
-    if (ctrlKey || shiftKey || altKey || metaKey || !deltaY || Math.abs(deltaY) <= Math.abs(deltaX))
-      return
+    const { deltaY, deltaX, deltaMode, shiftKey, altKey, metaKey } = event
+    if (shiftKey || altKey || metaKey || !deltaY || Math.abs(deltaY) <= Math.abs(deltaX)) return
     const stage = options.stage()?.getBoundingClientRect()
     if (!stage) return
     event.preventDefault()
@@ -165,15 +133,16 @@ export function useImageViewport(options: ViewportOptions) {
       clamp(-deltaY / divisor, -3, 3),
       maxImageViewportScale(base, imageSize.value),
     )
-    frame.value = next === base ? null : next
+    if (next !== imageRect.value) frame.value = next
   }
 
   function beginPan(event: PointerEvent) {
-    if (!zoomed.value || pan.value) return false
-    const target = event.currentTarget as SVGElement
+    if (pan.value || !event.isPrimary) return false
+    const target = event.currentTarget as Element
     target.setPointerCapture(event.pointerId)
     pan.value = {
       pointerId: event.pointerId,
+      target,
       start: { x: event.clientX, y: event.clientY },
       origin: imageRect.value,
       moved: false,
@@ -195,13 +164,17 @@ export function useImageViewport(options: ViewportOptions) {
   function completePan(event: PointerEvent) {
     if (!movePan(event)) return undefined
     const moved = pan.value?.moved
-    pan.value = null
+    cancelPan(event)
     return moved ? 'dragged' : 'clicked'
   }
 
   function cancelPan(event?: PointerEvent) {
-    if (!pan.value || (event && event.pointerId !== pan.value.pointerId)) return false
+    const current = pan.value
+    if (!current || (event && event.pointerId !== current.pointerId)) return false
     pan.value = null
+    if (current.target.hasPointerCapture(current.pointerId)) {
+      current.target.releasePointerCapture(current.pointerId)
+    }
     return true
   }
 
@@ -209,9 +182,11 @@ export function useImageViewport(options: ViewportOptions) {
     imageRect,
     apertureStyle,
     surfaceStyle,
-    toolbarStyle,
-    zoomed,
+    restingToolbar,
+    adjusted: computed(() => frame.value !== null),
     panning,
+    reset,
+    keepPlacement,
     zoom,
     beginPan,
     movePan,

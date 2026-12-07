@@ -23,6 +23,7 @@ import MosaicPreview from './MosaicPreview.vue'
 import OcrPanel from './OcrPanel.vue'
 import { useAnnotationBackdrop } from './useAnnotationBackdrop'
 import { useAnnotationSizing } from './useAnnotationSizing'
+import { useEditorToolbarDrag } from './useEditorToolbarDrag'
 import { useImageJob } from './useImageJob'
 import { useImageViewport } from './useImageViewport'
 import { decodePngPreview, usePngPreview } from './usePngPreview'
@@ -140,7 +141,18 @@ const viewport = useImageViewport({
   workArea: () => props.workArea,
   toolbarSize: () => toolbarSize.value,
 })
-const { imageRect, apertureStyle, surfaceStyle, toolbarStyle, zoomed, panning } = viewport
+const { imageRect, apertureStyle, surfaceStyle, adjusted, panning, restingToolbar } = viewport
+const toolbarDrag = useEditorToolbarDrag(
+  () => (props.anchor ? props.workArea : undefined),
+  () => restingToolbar.value,
+  () => toolbarSize.value,
+)
+const toolbarPosition = computed(() => {
+  const style = toolbarDrag.style.value
+  if (!style || !props.workArea) return undefined
+  return { ...style, maxHeight: `${Math.max(1, Math.floor(props.workArea.height / 2))}px` }
+})
+const toolbarDragging = toolbarDrag.dragging
 const ocrOpen = ref(false)
 const ocrResult = shallowRef<OcrResult | null>(null)
 const ocrError = ref('')
@@ -174,16 +186,9 @@ const sizingKind = computed(() => {
   const tool = gesture.value?.tool ?? selected.value?.kind ?? activeTool.value
   return tool === 'mosaic' && mosaicMode.value === 'brush' ? 'mosaicBrush' : tool
 })
-const dimensions = computed(() => {
-  const tool = sizingKind.value
-  if (tool === 'text') return `字号 ${fontSize.value} px`
-  if (tool === 'mosaicBrush') return `笔刷 ${brushWidth.value} px`
-  if (tool === 'mosaic') return `像素块 ${blockSize.value} px`
-  if (tool) return `线宽 ${strokeWidth.value} px`
-  const size = `${props.image.widthPx} × ${props.image.heightPx}`
-  if (!zoomed.value) return size
+const zoomLabel = computed(() => {
   const scale = (imageRect.value.width * window.devicePixelRatio) / props.image.widthPx
-  return `${size} · ${Math.max(1, Math.round(scale * 100))}%`
+  return `${Math.max(1, Math.round(scale * 100))}%`
 })
 const previewMark = computed(() => {
   if (textDraft.value) return null
@@ -215,7 +220,7 @@ const detailedPreview = useZoomedImagePreview(
   () => displayed.value,
   () => {
     const current = displayed.value
-    if (!zoomed.value || !imageReady.value || !current) return false
+    if (!adjusted.value || !imageReady.value || !current) return false
     const { width, height } = imageRect.value
     const previewEdge = Math.max(current.element.naturalWidth, current.element.naturalHeight)
     const imageEdge = Math.max(current.image.widthPx, current.image.heightPx)
@@ -267,6 +272,7 @@ watch(
       replacement.value = null
       clearTextDraft()
       selectedIndex.value = null
+      toolbarDrag.reset()
     }
     gesture.value = null
     ocrResult.value = null
@@ -355,7 +361,7 @@ function chooseSelection() {
   selectedIndex.value = null
   clearTextDraft()
   ocrOpen.value = false
-  notice.value = '滚轮缩放，放大后拖动查看；点击标注可修改。'
+  notice.value = '拖动移动图片，滚轮缩放，单击标注可修改。'
 }
 
 function changeMosaicMode(mode: 'brush' | 'rectangle') {
@@ -371,6 +377,7 @@ function pickAnnotation(index: number) {
     notice.value = ''
     return
   }
+  viewport.keepPlacement()
   if (mark.kind === 'text') {
     color.value = mark.color.slice(0, 7)
     fontSize.value = mark.fontSizePx
@@ -430,17 +437,24 @@ function handleWheel(event: WheelEvent) {
   if (!displayed.value) return
   const target = event.target
   const surface = editorSurface.value
-  const overImage = target instanceof Node && surface?.contains(target)
-  const kind = sizingKind.value
-  if (!kind) {
-    if (overImage && imageReady.value) viewport.zoom(event)
-    return
-  }
+  const overImage = target instanceof Node && Boolean(surface?.contains(target))
   const overOptions =
     target instanceof Element &&
     Boolean(target.closest('.annotation-options')) &&
     toolbar.value?.contains(target)
-  if (!overImage && !overOptions && !gesture.value) return
+  const overText = overImage && target instanceof HTMLTextAreaElement
+  const drawing = Boolean(gesture.value)
+  if (panning.value && overImage) {
+    event.preventDefault()
+    return
+  }
+  if (overImage && (event.ctrlKey || (!drawing && !overText && !event.altKey))) {
+    if (!drawing && imageReady.value) viewport.zoom(event)
+    else if (event.ctrlKey) event.preventDefault()
+    return
+  }
+  const kind = sizingKind.value
+  if (!kind || (!overOptions && !overImage && !drawing)) return
 
   const setting =
     kind === 'text'
@@ -472,7 +486,7 @@ function imagePoint(client: Point, bounds: Rect) {
 function pointerPoint(event: PointerEvent) {
   return imagePoint(
     { x: event.clientX, y: event.clientY },
-    (event.currentTarget as SVGElement).getBoundingClientRect(),
+    (event.currentTarget as HTMLElement).getBoundingClientRect(),
   )
 }
 
@@ -501,26 +515,27 @@ function appendPoint(points: Point[], next: Point) {
 }
 
 function beginDrag(event: PointerEvent) {
+  if (!event.isPrimary || !imageReady.value || gesture.value || panning.value) return
   const tool = activeTool.value
-  if (busy.value || !imageReady.value || event.button !== 0 || gesture.value || replacement.value)
+  if (event.button === 1) {
+    if (viewport.beginPan(event)) event.preventDefault()
     return
+  }
+  if (busy.value || event.button !== 0 || replacement.value) return
+  if (event.target instanceof HTMLTextAreaElement) return
+  if (!tool && !textDraft.value) {
+    if (viewport.beginPan(event)) event.preventDefault()
+    return
+  }
   const point = pointerPoint(event)
-  const bounds = (event.currentTarget as SVGElement).getBoundingClientRect()
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
   if (textDraft.value) {
     event.preventDefault()
     finishText()
     return
   }
-  if (!tool) {
-    if (viewport.beginPan(event)) {
-      event.preventDefault()
-      return
-    }
-    if (ocrOpen.value) return
-    pickAnnotation(annotationAt(point, bounds))
-    event.preventDefault()
-    return
-  }
+  if (!tool) return
+  viewport.keepPlacement()
   if (tool === 'text') {
     event.preventDefault()
     const index = annotationAt(point, bounds, 'text')
@@ -550,7 +565,7 @@ function beginDrag(event: PointerEvent) {
     end: point,
     points: [insideImage(point)],
   }
-  const surface = event.currentTarget as SVGElement
+  const surface = event.currentTarget as HTMLElement
   surface.setPointerCapture(event.pointerId)
   event.preventDefault()
 }
@@ -571,8 +586,16 @@ function moveDrag(event: PointerEvent) {
 function completeDrag(event: PointerEvent) {
   const browsing = viewport.completePan(event)
   if (browsing) {
-    if (browsing === 'clicked' && !ocrOpen.value) {
-      const bounds = (event.currentTarget as SVGElement).getBoundingClientRect()
+    if (
+      browsing === 'clicked' &&
+      event.button === 0 &&
+      !activeTool.value &&
+      !ocrOpen.value &&
+      !busy.value &&
+      !replacement.value &&
+      imageReady.value
+    ) {
+      const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
       pickAnnotation(annotationAt(pointerPoint(event), bounds))
     }
     return
@@ -803,7 +826,7 @@ function handleKey(event: KeyboardEvent) {
     return
   const target = event.target
   if (event.key === 'Escape') {
-    if (viewport.cancelPan()) {
+    if (toolbarDrag.cancel() || viewport.cancelPan()) {
       event.preventDefault()
       return
     }
@@ -869,7 +892,19 @@ onUnmounted(() => {
       :aria-busy="loading || editing !== null || waitingForText"
     >
       <div class="editor-aperture" :style="apertureStyle">
-        <div ref="editor-surface" class="editor-surface" :style="surfaceStyle">
+        <div
+          ref="editor-surface"
+          class="editor-surface"
+          :class="{ 'is-panning': panning }"
+          :style="surfaceStyle"
+          @pointerdown="beginDrag"
+          @pointermove="moveDrag"
+          @pointerup="completeDrag"
+          @pointercancel="cancelDrag"
+          @lostpointercapture="cancelDrag"
+          @auxclick.middle.prevent
+          @dblclick="editSelectedText"
+        >
           <div ref="image-layer" class="editor-image-layer" role="img" aria-label="当前成图" />
           <AnnotationPreview v-if="vectorDraft" :mark="vectorDraft" :view-box="viewBox" />
           <MosaicPreview
@@ -886,18 +921,11 @@ onUnmounted(() => {
             :class="{
               'is-drawing': activeTool,
               'is-text': activeTool === 'text',
-              'is-browsable': zoomed && !activeTool,
-              'is-panning': panning,
+              'is-browsable': !activeTool,
             }"
             :viewBox="viewBox"
             preserveAspectRatio="none"
             aria-hidden="true"
-            @pointerdown="beginDrag"
-            @pointermove="moveDrag"
-            @pointerup="completeDrag"
-            @pointercancel="cancelDrag"
-            @lostpointercapture="cancelDrag"
-            @dblclick="editSelectedText"
           >
             <rect
               v-for="word in highlights"
@@ -941,17 +969,33 @@ onUnmounted(() => {
             :readonly="busy"
           />
         </div>
-        <span class="editor-dimensions">{{ dimensions }}</span>
       </div>
     </div>
 
-    <div ref="toolbar" class="editor-toolbar" :style="toolbarStyle" aria-label="截图工具条">
+    <div ref="toolbar" class="editor-toolbar" :style="toolbarPosition" aria-label="截图工具条">
       <div class="editor-tools" aria-label="标注工具">
+        <button
+          v-if="anchor && workArea"
+          type="button"
+          class="toolbox-button is-icon editor-toolbar-grip"
+          :class="{ 'is-dragging': toolbarDragging }"
+          aria-label="移动截图工具条"
+          title="拖动工具条 · 方向键微调 · 双击复位"
+          @pointerdown="toolbarDrag.begin"
+          @pointermove="toolbarDrag.move"
+          @pointerup="toolbarDrag.complete"
+          @pointercancel="toolbarDrag.cancel"
+          @lostpointercapture="toolbarDrag.cancel"
+          @keydown="toolbarDrag.nudge"
+          @dblclick="toolbarDrag.reset"
+        >
+          <ToolboxIcon name="grip" />
+        </button>
         <button
           type="button"
           class="toolbox-button is-icon"
-          aria-label="选择已有标注"
-          title="点击选标注，滚轮缩放，放大后拖动查看"
+          aria-label="移动图片或选择标注"
+          title="拖动移动图片 · 滚轮缩放 · 单击选择标注"
           :aria-pressed="!activeTool && !ocrOpen"
           :disabled="actionsDisabled"
           @click="chooseSelection"
@@ -964,7 +1008,7 @@ onUnmounted(() => {
           type="button"
           class="toolbox-button is-icon"
           :aria-label="tool.label"
-          :title="tool.label"
+          :title="`${tool.label} · 中键拖动图片 · 滚轮缩放`"
           :aria-pressed="activeTool === tool.id"
           :disabled="actionsDisabled"
           @click="chooseTool(tool.id)"
@@ -990,6 +1034,16 @@ onUnmounted(() => {
           @click="apply({ kind: 'redo' })"
         >
           <ToolboxIcon name="redo" />
+        </button>
+        <button
+          type="button"
+          class="toolbox-button editor-zoom"
+          aria-label="还原图片视图"
+          :title="`${image.widthPx} × ${image.heightPx} px · 点击还原视图`"
+          :disabled="!displayed || Boolean(gesture || textDraft)"
+          @click="viewport.reset"
+        >
+          {{ zoomLabel }}
         </button>
       </div>
       <CaptureSelectionActions
@@ -1172,7 +1226,8 @@ onUnmounted(() => {
   cursor: grab;
 }
 
-.editor-markup.is-panning {
+.editor-surface.is-panning .editor-markup,
+.editor-surface.is-panning :deep(.annotation-text-input) {
   cursor: grabbing;
 }
 
@@ -1188,19 +1243,6 @@ onUnmounted(() => {
   stroke-width: 1.5;
   stroke-dasharray: 4 3;
   pointer-events: none;
-}
-
-.editor-dimensions {
-  position: absolute;
-  top: 5px;
-  left: 5px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: #2d213cda;
-  color: white;
-  font: 500 12px var(--numbers);
-  pointer-events: none;
-  white-space: nowrap;
 }
 
 .editor-toolbar {
@@ -1240,6 +1282,23 @@ onUnmounted(() => {
   padding-inline: 4px;
 }
 
+.editor-toolbar .editor-toolbar-grip {
+  min-width: 24px;
+  color: var(--muted-ink);
+  cursor: grab;
+  touch-action: none;
+}
+
+.editor-toolbar .editor-toolbar-grip.is-dragging {
+  cursor: grabbing;
+}
+
+.editor-toolbar .editor-zoom {
+  min-width: 48px;
+  font-family: var(--numbers);
+  font-variant-numeric: tabular-nums;
+}
+
 .editor-status {
   width: 100%;
 }
@@ -1273,6 +1332,7 @@ onUnmounted(() => {
 .is-overlay-editor .editor-toolbar {
   position: absolute;
   z-index: 3;
+  overflow: auto;
   pointer-events: auto;
 }
 

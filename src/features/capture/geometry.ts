@@ -48,11 +48,10 @@ export function fitCaptureImage(
   naturalScale: number,
 ) {
   const gap = 8
-  const toolbarRoom = Math.min(88, workArea.height / 4)
   const scale = Math.min(
     naturalScale,
     Math.max(1, workArea.width - gap * 2) / image.width,
-    Math.max(1, workArea.height - gap * 2 - toolbarRoom) / image.height,
+    Math.max(1, workArea.height - gap * 2) / image.height,
   )
   const width = image.width * scale
   const height = image.height * scale
@@ -62,27 +61,8 @@ export function fitCaptureImage(
       workArea.x + gap,
       workArea.x + workArea.width - width - gap,
     ),
-    y: clamp(
-      selection.y,
-      workArea.y + gap,
-      workArea.y + workArea.height - height - gap - toolbarRoom,
-    ),
+    y: clamp(selection.y, workArea.y + gap, workArea.y + workArea.height - height - gap),
     width,
     height,
-  }
-}
-
-export function positionToolbar(selection: Rect, workArea: Rect, toolbar: Size): Point {
-  const gap = 8
-  const below = selection.y + selection.height + gap
-  const above = selection.y - toolbar.height - gap
-  const bottom = workArea.y + workArea.height - toolbar.height - gap
-  return {
-    x: clamp(
-      selection.x + (selection.width - toolbar.width) / 2,
-      workArea.x + gap,
-      workArea.x + workArea.width - toolbar.width - gap,
-    ),
-    y: clamp(below <= bottom ? below : above, workArea.y + gap, bottom),
   }
 }

@@ -3,7 +3,6 @@ import {
   clientToImage,
   clientToScreen,
   fitCaptureImage,
-  positionToolbar,
   rectBetween,
   screenToClient,
 } from './geometry'
@@ -31,19 +30,6 @@ it('clamps an annotation gesture to the original image edges', () => {
   expect(clientToImage({ x: 55, y: 180 }, bounds, image)).toEqual({ x: 0, y: 400 })
 })
 
-it('keeps the tool strip away from the taskbar and uses the space above the selection', () => {
-  const workArea = { x: 0, y: 0, width: 960, height: 492 }
-  const toolbar = { width: 250, height: 40 }
-  expect(positionToolbar({ x: 882, y: 444, width: 40, height: 48 }, workArea, toolbar)).toEqual({
-    x: 702,
-    y: 396,
-  })
-  expect(positionToolbar({ x: 0, y: 4, width: 240, height: 76 }, workArea, toolbar)).toEqual({
-    x: 8,
-    y: 88,
-  })
-})
-
 it('fits a stitched image in the work area without squeezing it into the original selection', () => {
   const workArea = { x: 0, y: 28, width: 960, height: 492 }
   const selection = { x: 80, y: 65, width: 280, height: 180 }
@@ -52,5 +38,5 @@ it('fits a stitched image in the work area without squeezing it into the origina
   expect(anchor.height / anchor.width).toBe(2)
   expect(anchor.height).toBeGreaterThan(selection.height)
   expect(anchor.y).toBeGreaterThanOrEqual(workArea.y)
-  expect(anchor.y + anchor.height).toBeLessThan(workArea.y + workArea.height - 80)
+  expect(anchor.y + anchor.height).toBe(workArea.y + workArea.height - 8)
 })

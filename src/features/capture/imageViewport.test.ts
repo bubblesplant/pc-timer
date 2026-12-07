@@ -1,6 +1,6 @@
 import { expect, it } from 'vite-plus/test'
 import {
-  imageViewportBounds,
+  clipImageViewport,
   maxImageViewportScale,
   panImageViewport,
   zoomImageViewport,
@@ -18,23 +18,28 @@ it('keeps the image point under the mouse when a wheel step is not constrained b
   expect(initial).toEqual({ x: 80, y: 100, width: 120, height: 200 })
 })
 
-it('supports small wheel increments and returns to the original fit after reversing them', () => {
+it('supports small wheel increments and preserves the pointer when reversing them', () => {
   const initial = { x: 44, y: 60, width: 400, height: 200 }
   const viewport = { x: 0, y: 0, width: 800, height: 600 }
   const pointer = { x: 200, y: 100 }
   const zoomed = zoomImageViewport(initial, initial, viewport, pointer, 0.5, 4)
   expect(zoomed.width).toBeCloseTo(initial.width * Math.sqrt(1.25))
-  expect(zoomImageViewport(initial, zoomed, viewport, pointer, -0.5, 4)).toBe(initial)
+  const restored = zoomImageViewport(initial, zoomed, viewport, pointer, -0.5, 4)
+  expect(restored.width).toBeCloseTo(initial.width)
+  expect(restored.height).toBeCloseTo(initial.height)
+  expect(restored.x).toBeCloseTo(initial.x)
+  expect(restored.y).toBeCloseTo(initial.y)
 })
 
-it('limits zoom at a work area edge without exposing a gap along the larger dimension', () => {
+it('zooms out from the fitted size without drifting away from the mouse', () => {
   const viewport = { x: 40, y: 80, width: 300, height: 260 }
   const initial = { x: 40, y: 100, width: 160, height: 240 }
-  const zoomed = zoomImageViewport(initial, initial, viewport, { x: 80, y: 120 }, 1, 4)
-  expect(zoomed).toEqual({ x: 40, y: 80, width: 200, height: 300 })
+  const pointer = { x: 80, y: 120 }
+  const zoomed = zoomImageViewport(initial, initial, viewport, pointer, -1, 4)
+  expect(zoomed).toEqual({ x: 48, y: 104, width: 128, height: 192 })
 })
 
-it('limits zoom and restores the original fitted placement at minimum scale', () => {
+it('bounds longshot zoom below the fitted size and up to twice the source resolution', () => {
   const image = { width: 831, height: 6_072 }
   const viewport = { x: 14, y: 28, width: 960, height: 720 }
   const initial = { x: 446, y: 34, width: (image.width * 700) / image.height, height: 700 }
@@ -44,63 +49,65 @@ it('limits zoom and restores the original fitted placement at minimum scale', ()
   expect(zoomed.width).toBeCloseTo(image.width * 2)
   expect(zoomed.height).toBeCloseTo(image.height * 2)
   expect(zoomImageViewport(initial, zoomed, viewport, pointer, 1, maxScale)).toEqual(zoomed)
-  expect(zoomImageViewport(initial, zoomed, viewport, pointer, -50, maxScale)).toBe(initial)
+  const smallest = zoomImageViewport(initial, zoomed, viewport, pointer, -50, maxScale)
+  expect(smallest.width).toBeCloseTo(initial.width / 4)
+  expect(smallest.height).toBe(initial.height / 4)
+  expect(zoomImageViewport(initial, smallest, viewport, pointer, -1, maxScale)).toEqual(smallest)
   expect(maxImageViewportScale(initial, { width: 64, height: 64 })).toBe(2)
 })
 
-it('allows both ends of a large image to reach either edge of the available work area', () => {
-  const viewport = { x: 30, y: 86, width: 300, height: 420 }
-  const image = { x: 18, y: 26, width: 760, height: 820 }
-  expect(panImageViewport(image, viewport, { x: 9_000, y: 9_000 })).toEqual({
+it('lets an unzoomed full-width image move without changing its size', () => {
+  const image = { x: 60, y: 100, width: 600, height: 200 }
+  const viewport = { x: 60, y: 80, width: 600, height: 600 }
+  expect(panImageViewport(image, viewport, { x: -100, y: 80 })).toEqual({
     ...image,
-    x: 30,
-    y: 86,
-  })
-  expect(panImageViewport(image, viewport, { x: -9_000, y: -9_000 })).toEqual({
-    ...image,
-    x: -430,
-    y: -314,
+    x: -40,
+    y: 180,
   })
 })
 
-it('keeps a narrow longshot fully visible horizontally while allowing vertical panning', () => {
+it('leaves a visible area to grab when a large image is dragged to either edge', () => {
+  const viewport = { x: 30, y: 86, width: 300, height: 420 }
+  const image = { x: 18, y: 26, width: 760, height: 820 }
+  const lower = panImageViewport(image, viewport, { x: 9_000, y: 9_000 })
+  const upper = panImageViewport(image, viewport, { x: -9_000, y: -9_000 })
+  expect(clipImageViewport(lower, viewport)).toEqual({
+    x: 282,
+    y: 458,
+    width: 48,
+    height: 48,
+  })
+  expect(clipImageViewport(upper, viewport)).toEqual({
+    x: 30,
+    y: 86,
+    width: 48,
+    height: 48,
+  })
+})
+
+it('keeps a tiny longshot fully visible along its narrow axis when dragged', () => {
   const viewport = { x: 14, y: 28, width: 960, height: 720 }
-  const image = { x: 436, y: -50, width: 280, height: 1_600 }
+  const image = { x: 436, y: -50, width: 24, height: 1_600 }
   expect(panImageViewport(image, viewport, { x: -8_000, y: 8_000 })).toEqual({
     ...image,
     x: 14,
-    y: 28,
+    y: 700,
   })
   expect(panImageViewport(image, viewport, { x: 8_000, y: -8_000 })).toEqual({
     ...image,
-    x: 694,
-    y: -852,
+    x: 950,
+    y: -1_524,
   })
 })
 
-it('excludes the toolbar from the view and respects the work area offset', () => {
-  const workArea = { x: 14, y: 28, width: 960, height: 720 }
-  expect(imageViewportBounds(workArea, { x: 200, y: 685, width: 480, height: 40 })).toEqual({
-    ...workArea,
-    height: 649,
+it('clips the visible surface to the offset work area without changing image coordinates', () => {
+  const viewport = { x: 14, y: 28, width: 960, height: 720 }
+  const image = { x: -24, y: 10, width: 300, height: 980 }
+  expect(clipImageViewport(image, viewport)).toEqual({
+    x: 14,
+    y: 28,
+    width: 262,
+    height: 720,
   })
-  expect(imageViewportBounds(workArea, { x: 200, y: 34, width: 480, height: 40 })).toEqual({
-    ...workArea,
-    y: 82,
-    height: 666,
-  })
-  expect(imageViewportBounds(workArea, { x: 200, y: 748, width: 480, height: 40 })).toBe(workArea)
-})
-
-it('keeps a positive viewport when a toolbar straddles the work area boundary', () => {
-  const workArea = { x: 14, y: 28, width: 960, height: 720 }
-  expect(imageViewportBounds(workArea, { x: 200, y: 14, width: 480, height: 40 })).toEqual({
-    ...workArea,
-    y: 62,
-    height: 686,
-  })
-  expect(imageViewportBounds(workArea, { x: 200, y: 725, width: 480, height: 40 })).toEqual({
-    ...workArea,
-    height: 689,
-  })
+  expect(image).toEqual({ x: -24, y: 10, width: 300, height: 980 })
 })

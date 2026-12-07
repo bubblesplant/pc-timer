@@ -15,6 +15,7 @@ const paths: Record<string, string> = {
     'm9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1 1.8v2l1 1.8-2 3.4-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.4L4 12v-2L3 8.2l2-3.4 2 .2 2-1Zm6 7a3 3 0 1 0-6 0 3 3 0 0 0 6 0Z',
   rectangle: 'M4 4h16v16H4z',
   cursor: 'm5 3 13 10-6 1-3 5L5 3Z',
+  grip: 'M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01',
   arrow: 'M4 20 19 5m-8 0h8v8',
   pen: 'm4 17-1 4 4-1L21 6l-3-3L4 17Zm12-12 3 3',
   text: 'M5 7V4h14v3M12 4v16m-4 0h8',
