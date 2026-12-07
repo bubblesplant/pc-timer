@@ -536,19 +536,11 @@ onUnmounted(() => {
 
 .capture-overlay.is-live {
   display: grid;
-  place-items: center;
-  padding: 5px;
-  background: #2c2136;
+  background: var(--paper-bright);
 }
 
 .capture-overlay.is-live:not(.is-longshot) {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-}
-
-.capture-overlay.is-longshot {
-  place-items: stretch;
-  padding: 0;
-  background: var(--paper-bright);
 }
 
 :global(body:has(.capture-overlay.is-live)) {

@@ -13,11 +13,10 @@ use image::RgbaImage;
 use tauri::WebviewWindow;
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
-    ANTIALIASED_QUALITY, BI_BITFIELDS, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BITMAPV5HEADER,
-    CLIP_DEFAULT_PRECIS, CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DIB_RGB_COLORS, DeleteDC, DeleteObject, FW_NORMAL, GdiFlush, HDC, HGDIOBJ,
-    LCS_GM_IMAGES, OUT_DEFAULT_PRECIS, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
-    TextOutW,
+    ANTIALIASED_QUALITY, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CLIP_DEFAULT_PRECIS,
+    CreateCompatibleDC, CreateDIBSection, CreateFontW, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, FW_NORMAL, GdiFlush, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
@@ -26,8 +25,7 @@ use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Ole::{CF_DIBV5, CF_UNICODETEXT};
-use windows_sys::Win32::UI::ColorSystem::LCS_sRGB;
+use windows_sys::Win32::System::Ole::{CF_DIB, CF_UNICODETEXT};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     CommDlgExtendedError, GetSaveFileNameW, OFN_DONTADDTORECENT, OFN_ENABLESIZING, OFN_EXPLORER,
     OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -132,57 +130,58 @@ pub(super) fn copy_text(window: WindowId, text: &str) -> Result<(), CommandError
     memory.publish(u32::from(CF_UNICODETEXT))
 }
 
+fn clipboard_bitmap(image: &RgbaImage) -> Result<ClipboardMemory, CommandError> {
+    let header_size = size_of::<BITMAPINFOHEADER>();
+    let row_bytes = image.width() as usize * 3;
+    let stride = row_bytes.next_multiple_of(4);
+    let pixel_bytes = stride * image.height() as usize;
+    ClipboardMemory::fill(header_size + pixel_bytes, |destination| {
+        let header = BITMAPINFOHEADER {
+            biSize: header_size as u32,
+            biWidth: image.width() as i32,
+            biHeight: image.height() as i32,
+            biPlanes: 1,
+            biBitCount: 24,
+            biCompression: BI_RGB,
+            biSizeImage: pixel_bytes as u32,
+            ..BITMAPINFOHEADER::default()
+        };
+        let (dib_header, pixels) = destination.split_at_mut(header_size);
+        unsafe {
+            dib_header
+                .as_mut_ptr()
+                .cast::<BITMAPINFOHEADER>()
+                .write_unaligned(header)
+        };
+        let bottom_up_rows = image.as_raw().rchunks_exact(image.width() as usize * 4);
+        for (target_row, source_row) in pixels.chunks_exact_mut(stride).zip(bottom_up_rows) {
+            for (target, pixel) in target_row[..row_bytes]
+                .chunks_exact_mut(3)
+                .zip(source_row.chunks_exact(4))
+            {
+                target.copy_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+            }
+        }
+    })
+}
+
 pub(super) fn copy_image(
     window: WindowId,
     image: &RgbaImage,
     png: &[u8],
     before_commit: impl FnOnce() -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
+    let dib = clipboard_bitmap(image)?;
     let png_format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
-    if png_format == 0 {
-        return Err(CommandError::io("无法注册 Windows PNG 剪贴板格式。"));
-    }
-    let png_bytes =
-        ClipboardMemory::fill(png.len(), |destination| destination.copy_from_slice(png))?;
-    let head_size = size_of::<BITMAPV5HEADER>();
-    let dib_bytes = ClipboardMemory::fill(head_size + image.as_raw().len(), |destination| {
-        let header = BITMAPV5HEADER {
-            bV5Size: head_size as u32,
-            bV5Width: image.width() as i32,
-            bV5Height: -(image.height() as i32),
-            bV5Planes: 1,
-            bV5BitCount: 32,
-            bV5Compression: BI_BITFIELDS,
-            bV5SizeImage: image.as_raw().len() as u32,
-            bV5RedMask: 0x00ff_0000,
-            bV5GreenMask: 0x0000_ff00,
-            bV5BlueMask: 0x0000_00ff,
-            bV5AlphaMask: 0xff00_0000,
-            bV5CSType: LCS_sRGB as u32,
-            bV5Intent: LCS_GM_IMAGES as u32,
-            ..BITMAPV5HEADER::default()
-        };
-        let (dib_header, pixels) = destination.split_at_mut(head_size);
-        unsafe {
-            dib_header
-                .as_mut_ptr()
-                .cast::<BITMAPV5HEADER>()
-                .write_unaligned(header)
-        };
-        for (target, pixel) in pixels.chunks_exact_mut(4).zip(image.pixels()) {
-            target.copy_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-        }
-    })?;
+    let png_bytes = (png_format != 0)
+        .then(|| ClipboardMemory::fill(png.len(), |destination| destination.copy_from_slice(png)))
+        .and_then(Result::ok);
     let clipboard = Clipboard::open(window)?;
     before_commit()?;
     clipboard.clear()?;
-    let result = dib_bytes
-        .publish(u32::from(CF_DIBV5))
-        .and_then(|()| png_bytes.publish(png_format));
-    if result.is_err() {
-        let _ = clipboard.clear();
-    }
-    result
+    let png_written = png_bytes.is_some_and(|memory| memory.publish(png_format).is_ok());
+    let bitmap_result = dib.publish(u32::from(CF_DIB));
+    if png_written { Ok(()) } else { bitmap_result }
 }
 
 pub(super) fn choose_png_path(window: WindowId) -> Result<PathBuf, CommandError> {

@@ -60,7 +60,7 @@ function handlePlaybackError(event: Event) {
   overflow: hidden;
   border: 1px solid var(--paper-edge);
   border-radius: 8px;
-  background: #251b30;
+  background: var(--paper);
 }
 
 .recording-preview video {

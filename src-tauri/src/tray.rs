@@ -3,7 +3,7 @@ use tauri::{App, AppHandle, Emitter, menu::MenuBuilder, tray::TrayIconBuilder};
 use crate::auto_clicker;
 
 const TRAY_ID: &str = "pc-timer-tray";
-const TRAY_TITLE: &str = "时区浮标";
+const TRAY_TITLE: &str = "泡泡桌面工具";
 const OPEN_SETTINGS: &str = "open-clock-settings";
 const STOP_AUTO_CLICKER: &str = "stop-auto-clicker";
 const QUIT: &str = "quit-clock";
@@ -17,7 +17,7 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
         .text(OPEN_SETTINGS, "打开设置")
         .text(STOP_AUTO_CLICKER, "停止鼠标连点")
         .separator()
-        .text(QUIT, "退出时区浮标")
+        .text(QUIT, format!("退出{TRAY_TITLE}"))
         .build()?;
 
     TrayIconBuilder::with_id(TRAY_ID)

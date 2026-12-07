@@ -87,7 +87,7 @@ pub(super) fn confirm_unsaved_images(window: &WebviewWindow) -> Result<bool, Com
             w!(
                 "最近截图中还有图片未保存为文件。安装更新会退出工具箱并清空本次截图历史。\n\n要丢弃这些截图并继续安装吗？"
             ),
-            w!("安装更新 · 泡泡工具箱"),
+            w!("安装更新 · 泡泡桌面工具"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
         )
     };

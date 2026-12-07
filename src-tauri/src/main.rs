@@ -93,7 +93,7 @@ fn main() {
             app_update::update_download_page,
         ])
         .build(tauri::generate_context!())
-        .expect("无法启动泡泡工具箱");
+        .expect("无法启动泡泡桌面工具");
     app.run(|app, event| match event {
         RunEvent::WindowEvent { label, event, .. } => match event {
             WindowEvent::Focused(false) if label == "main" => {

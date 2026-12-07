@@ -387,7 +387,12 @@ pub(crate) async fn text_copy(
     window: WebviewWindow,
     request: TextCopyRequest,
 ) -> Result<TextCopyResult, CommandError> {
-    require_workspace(window.label())?;
+    let owner = window.label();
+    if owner.starts_with("pin-") {
+        pins::pin_snapshot(&window)?;
+    } else {
+        require_workspace(owner)?;
+    }
     if request.text.is_empty() || request.text.contains('\0') {
         return Err(CommandError::invalid("请选择有效的文字再复制。"));
     }

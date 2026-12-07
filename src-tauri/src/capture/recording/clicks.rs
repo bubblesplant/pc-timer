@@ -29,52 +29,28 @@ use windows_sys::Win32::{
 
 use super::super::{Rect, desktop::DesktopDpi};
 
-const RIPPLE_LIFETIME: Duration = Duration::from_millis(460);
+const RIPPLE_LIFETIME: Duration = Duration::from_millis(340);
 const HOOK_START_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_PENDING_CLICKS: usize = 64;
 const MAX_RIPPLES: usize = 24;
 
-#[derive(Clone, Copy)]
-enum Button {
-    Left,
-    Right,
-    Middle,
-}
-
-impl Button {
-    fn down(message: u32) -> Option<Self> {
-        match message {
-            WM_LBUTTONDOWN => Some(Self::Left),
-            WM_RBUTTONDOWN => Some(Self::Right),
-            WM_MBUTTONDOWN => Some(Self::Middle),
-            _ => None,
-        }
-    }
-
-    fn colors(self) -> ([u8; 3], [u8; 3]) {
-        match self {
-            Self::Left => ([127, 118, 255], [157, 237, 255]),
-            Self::Right => ([254, 99, 153], [255, 205, 115]),
-            Self::Middle => ([33, 220, 174], [145, 255, 205]),
-        }
-    }
+fn is_mouse_press(message: u32) -> bool {
+    matches!(message, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN)
 }
 
 struct Click {
     column: u32,
     row: u32,
-    button: Button,
     pressed: Instant,
 }
 
 impl Click {
-    fn within(bounds: Rect, point: POINT, button: Button, pressed: Instant) -> Option<Self> {
+    fn within(bounds: Rect, point: POINT, pressed: Instant) -> Option<Self> {
         let column = u32::try_from(i64::from(point.x) - i64::from(bounds.x)).ok()?;
         let row = u32::try_from(i64::from(point.y) - i64::from(bounds.y)).ok()?;
         (column < bounds.width && row < bounds.height).then_some(Self {
             column,
             row,
-            button,
             pressed,
         })
     }
@@ -95,10 +71,7 @@ thread_local! {
 }
 
 unsafe extern "system" fn observe_mouse(code: i32, message: WPARAM, info: LPARAM) -> LRESULT {
-    if code == HC_ACTION as i32
-        && info != 0
-        && let Some(button) = Button::down(message as u32)
-    {
+    if code == HC_ACTION as i32 && info != 0 && is_mouse_press(message as u32) {
         let input = unsafe { &*(info as *const MSLLHOOKSTRUCT) };
         let _ = OBSERVER.try_with(|slot| {
             let Ok(observer) = slot.try_borrow() else {
@@ -112,7 +85,7 @@ unsafe extern "system" fn observe_mouse(code: i32, message: WPARAM, info: LPARAM
             let delay = Duration::from_millis(delay_ms.max(0) as u64);
             if delay < RIPPLE_LIFETIME
                 && let Some(pressed) = now.checked_sub(delay)
-                && let Some(click) = Click::within(observer.bounds, input.pt, button, pressed)
+                && let Some(click) = Click::within(observer.bounds, input.pt, pressed)
             {
                 let _ = observer.clicks.try_send(click);
             }
@@ -273,52 +246,44 @@ fn scaled_coordinate(pixel: u32, source: u32, target: u32) -> f32 {
     (u64::from(pixel) * u64::from(target) / u64::from(source)) as f32
 }
 
-fn tint(pixel: &mut Rgba<u8>, color: [u8; 3], opacity: f32) {
-    for (channel, tone) in pixel.0.iter_mut().zip(color) {
+fn tint(pixel: &mut Rgba<u8>, tone: u8, opacity: f32) {
+    for channel in &mut pixel.0[..3] {
         let current = f32::from(*channel);
         *channel = (current + (f32::from(tone) - current) * opacity).round() as u8;
     }
 }
 
 fn paint_ripple(frame: &mut RgbaImage, bounds: Rect, click: &Click, age: Duration) {
-    let progress = (age.as_secs_f32() / RIPPLE_LIFETIME.as_secs_f32()).clamp(0.0, 1.0);
-    let remaining = 1.0 - progress;
-    let opacity = remaining * (0.5 + 0.5 * remaining);
+    if age >= RIPPLE_LIFETIME {
+        return;
+    }
+    let remaining = 1.0 - age.as_secs_f32() / RIPPLE_LIFETIME.as_secs_f32();
+    let opacity = remaining * (0.72 + 0.28 * remaining);
     let side = frame.width().min(frame.height()) as f32;
     let scale = (side / 720.0).clamp(0.82, 1.5);
-    let outer = (25.0 * scale).min(side * 0.46);
-    let radius = outer * (0.29 + 0.71 * (1.0 - remaining * remaining));
-    let stroke = (2.0 * scale).min(outer * 0.32).max(0.35);
-    let dot = (3.0 * scale).min(outer * 0.33).max(0.55);
-    let halo = (1.25 * scale).max(0.7);
-    let margin = radius + stroke + halo + 1.0;
+    let outer = (18.0 * scale).min(side * 0.44);
+    let radius = outer * (1.0 - 0.5 * remaining * remaining);
+    let stroke = 0.9 * scale;
+    let highlight = 0.95 * scale;
+    let margin = radius + stroke + highlight + 0.5;
     let center_x = scaled_coordinate(click.column, bounds.width, frame.width());
     let center_y = scaled_coordinate(click.row, bounds.height, frame.height());
     let left = (center_x - margin).floor().max(0.0) as u32;
     let top = (center_y - margin).floor().max(0.0) as u32;
     let right = ((center_x + margin).ceil() as u32).min(frame.width() - 1);
     let bottom = ((center_y + margin).ceil() as u32).min(frame.height() - 1);
-    let (ring_color, dot_color) = click.button.colors();
-
     for row in top..=bottom {
         for column in left..=right {
             let offset_x = column as f32 - center_x;
             let offset_y = row as f32 - center_y;
             let distance = (offset_x * offset_x + offset_y * offset_y).sqrt();
             let edge = (distance - radius).abs();
-            let ring = (stroke + 0.65 - edge).clamp(0.0, 1.0);
-            let outline = (stroke + halo + 0.65 - edge).clamp(0.0, 1.0);
-            let fill = (radius + 0.5 - distance).clamp(0.0, 1.0);
-            let center = (dot + 0.5 - distance).clamp(0.0, 1.0);
-            if outline > 0.0 || fill > 0.0 || center > 0.0 {
+            let ring = (stroke + 0.5 - edge).clamp(0.0, 1.0);
+            let outline = (stroke + highlight + 0.5 - edge).clamp(0.0, 1.0) - ring;
+            if ring > 0.0 || outline > 0.0 {
                 let pixel = frame.get_pixel_mut(column, row);
-                tint(pixel, [19, 12, 31], outline * (1.0 - ring) * opacity * 0.62);
-                tint(
-                    pixel,
-                    ring_color,
-                    (ring * 0.92 + fill * 0.13).min(1.0) * opacity,
-                );
-                tint(pixel, dot_color, center * opacity * 0.95);
+                tint(pixel, 250, outline * opacity * 0.66);
+                tint(pixel, 27, ring * opacity * 0.72);
             }
         }
     }
@@ -349,20 +314,28 @@ mod tests {
         let pressed = Instant::now();
         let mut ripples = Ripples::default();
         ripples.begin_frame(pressed, pressed);
-        let click =
-            Click::within(bounds, POINT { x: -236, y: 114 }, Button::Left, pressed).unwrap();
+        let click = Click::within(bounds, POINT { x: -236, y: 114 }, pressed).unwrap();
         ripples.add(click, pressed, pressed);
 
         let mut initial = original.clone();
         ripples.paint(&mut initial, bounds, pressed);
-        let later_at = pressed + Duration::from_millis(290);
+        let later_at = pressed + Duration::from_millis(160);
         let mut later = original.clone();
         ripples.paint(&mut later, bounds, later_at);
-        assert_ne!(initial.get_pixel(64, 64), &BASE);
-        assert!(initial.get_pixel(64, 64)[2] > later.get_pixel(64, 64)[2]);
-        assert_eq!(initial.get_pixel(82, 64), &BASE);
-        assert_ne!(later.get_pixel(82, 64), &BASE);
-        assert_eq!(later.get_pixel(64, 64)[3], BASE[3]);
+        let ring_start = |frame: &RgbaImage| {
+            (64..frame.width())
+                .find(|&column| frame.get_pixel(column, 64) != &BASE)
+                .unwrap()
+        };
+        let peak_contrast = |frame: &RgbaImage| {
+            (64..frame.width())
+                .map(|column| frame.get_pixel(column, 64)[0].abs_diff(BASE[0]))
+                .max()
+                .unwrap()
+        };
+        assert_eq!(initial.get_pixel(64, 64), &BASE);
+        assert!(ring_start(&later) > ring_start(&initial));
+        assert!(peak_contrast(&later) < peak_contrast(&initial));
 
         let expired = pressed + RIPPLE_LIFETIME;
         ripples.begin_frame(pressed, expired);
@@ -373,21 +346,35 @@ mod tests {
     }
 
     #[test]
-    fn the_three_buttons_use_distinct_colors() {
-        let (bounds, original) = canvas();
+    fn tracks_the_three_mouse_button_presses() {
+        assert!(
+            [WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN]
+                .into_iter()
+                .all(is_mouse_press)
+        );
+        assert!(!is_mouse_press(WM_QUIT));
+    }
+
+    #[test]
+    fn the_neutral_ring_contrasts_with_light_and_dark_without_changing_alpha() {
+        let (bounds, _) = canvas();
         let pressed = Instant::now();
-        let color_at_press = |button| {
-            let click = Click::within(bounds, POINT { x: -236, y: 114 }, button, pressed).unwrap();
-            let mut rendered = original.clone();
-            paint_ripple(&mut rendered, bounds, &click, Duration::ZERO);
-            *rendered.get_pixel(64, 64)
-        };
-        let left = color_at_press(Button::Left);
-        let right = color_at_press(Button::Right);
-        let middle = color_at_press(Button::Middle);
-        assert!(left[2] > left[1] && left[1] > left[0]);
-        assert!(right[0] > right[1] && right[1] > right[2]);
-        assert!(middle[1] > middle[2] && middle[2] > middle[0]);
+        let click = Click::within(bounds, POINT { x: -236, y: 114 }, pressed).unwrap();
+        for tone in [16, 240] {
+            let mut frame =
+                RgbaImage::from_pixel(bounds.width, bounds.height, Rgba([tone, tone, tone, 217]));
+            paint_ripple(&mut frame, bounds, &click, Duration::ZERO);
+            assert!(frame.pixels().any(|pixel| if tone < 128 {
+                pixel[0] > tone + 24
+            } else {
+                pixel[0] < tone - 24
+            }));
+            assert!(
+                frame.pixels().all(|pixel| {
+                    pixel[0] == pixel[1] && pixel[1] == pixel[2] && pixel[3] == 217
+                })
+            );
+        }
     }
 
     #[test]
@@ -399,7 +386,7 @@ mod tests {
             height: 200,
         };
         let pressed = Instant::now();
-        let click = |x, y| Click::within(bounds, POINT { x, y }, Button::Right, pressed);
+        let click = |x, y| Click::within(bounds, POINT { x, y }, pressed);
         assert!(click(-1_901, -1_101).is_none());
         assert!(click(-1_600, -1_101).is_none());
         assert!(click(-1_601, -1_100).is_none());
@@ -411,7 +398,7 @@ mod tests {
             &click(-1_601, -1_101).unwrap(),
             Duration::ZERO,
         );
-        assert_ne!(frame.get_pixel(29, 19), &BASE);
+        assert!((22..29).any(|column| frame.get_pixel(column, 19) != &BASE));
         assert_eq!(frame.get_pixel(0, 0), &BASE);
         paint_ripple(
             &mut frame,
@@ -419,7 +406,7 @@ mod tests {
             &click(-1_900, -1_300).unwrap(),
             Duration::ZERO,
         );
-        assert_ne!(frame.get_pixel(0, 0), &BASE);
+        assert!((1..8).any(|column| frame.get_pixel(column, 0) != &BASE));
     }
 
     #[test]
@@ -429,18 +416,19 @@ mod tests {
         let paused = started + Duration::from_millis(90);
         let resumed = started + Duration::from_millis(180);
         let frame_at = resumed + Duration::from_millis(10);
-        let click = |x, y, at| Click::within(bounds, POINT { x, y }, Button::Middle, at).unwrap();
+        let click = |x, y, at| Click::within(bounds, POINT { x, y }, at).unwrap();
         let mut ripples = Ripples::default();
         ripples.begin_frame(started, started);
         ripples.add(click(-268, 82, started), started, started);
         ripples.begin_frame(resumed, frame_at);
         ripples.add(click(-236, 114, paused), resumed, frame_at);
-        ripples.add(click(-204, 146, resumed), resumed, frame_at);
+        let resumed_click = click(-204, 146, resumed);
+        let mut expected = frame.clone();
+        paint_ripple(&mut expected, bounds, &resumed_click, frame_at - resumed);
+        assert_ne!(expected, frame);
+        ripples.add(resumed_click, resumed, frame_at);
         ripples.paint(&mut frame, bounds, frame_at);
-
-        assert_eq!(frame.get_pixel(32, 32), &BASE);
-        assert_eq!(frame.get_pixel(64, 64), &BASE);
-        assert_ne!(frame.get_pixel(96, 96), &BASE);
+        assert_eq!(frame, expected);
     }
 
     #[test]
@@ -452,7 +440,7 @@ mod tests {
         ripples.begin_frame(started, started);
         for index in 0..=MAX_RIPPLES {
             let pressed = started + Duration::from_millis(index as u64 + 1);
-            let click = Click::within(bounds, target, Button::Left, pressed).unwrap();
+            let click = Click::within(bounds, target, pressed).unwrap();
             ripples.add(click, started, started);
         }
         assert_eq!(ripples.active.len(), MAX_RIPPLES);
@@ -461,6 +449,6 @@ mod tests {
             started + Duration::from_millis(2)
         );
         ripples.paint(&mut frame, bounds, started);
-        assert_eq!(frame.get_pixel(64, 64), &BASE);
+        assert!(frame.pixels().all(|pixel| pixel == &BASE));
     }
 }

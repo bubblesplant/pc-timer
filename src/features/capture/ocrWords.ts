@@ -1,9 +1,13 @@
 import type { OcrResult, OcrWord } from '../toolbox/toolboxApi'
 
-interface WordRange extends OcrWord {
+export interface OcrTextRange {
   start: number
   end: number
 }
+
+type WordRange = OcrWord & OcrTextRange
+
+export type OcrDocument = ReturnType<typeof ocrDocument>
 
 export function ocrDocument(result: OcrResult) {
   let text = ''
@@ -24,12 +28,7 @@ export function ocrDocument(result: OcrResult) {
   return { text, words }
 }
 
-export function selectedWords(
-  original: ReturnType<typeof ocrDocument>,
-  edited: string,
-  start: number,
-  end: number,
-) {
+export function selectedWords(original: OcrDocument, edited: string, start: number, end: number) {
   if (start === end) return []
   const length = Math.min(original.text.length, edited.length)
   let prefix = 0

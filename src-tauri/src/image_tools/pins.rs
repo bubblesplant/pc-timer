@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use tauri::{
     Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    WindowEvent, async_runtime,
 };
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
@@ -15,7 +15,8 @@ use windows_sys::Win32::{
 };
 
 use super::{
-    CommandError, ImageRef, ImageTools, grant_image, release_image_owner, require_workspace,
+    CommandError, ImageRef, ImageTools, grant_image, ocr_languages, release_image_owner,
+    require_workspace,
 };
 
 const MAX_PINS: usize = 12;
@@ -23,7 +24,7 @@ const PIN_SHADOW_INSET: f64 = 18.0;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PinSnapshot {
+pub(super) struct PinSnapshot {
     pin_id: String,
     revision: u64,
     image: ImageRef,
@@ -226,44 +227,65 @@ pub(crate) struct PinRequest {
     pin_id: String,
 }
 
-#[tauri::command]
-pub(crate) fn pin_get(
-    window: WebviewWindow,
-    request: PinRequest,
-) -> Result<PinSnapshot, CommandError> {
-    let label = pin_label(&request.pin_id);
-    if window.label() != label {
-        return Err(CommandError::denied("当前窗口未绑定此贴图。"));
-    }
+pub(super) fn pin_snapshot(window: &WebviewWindow) -> Result<PinSnapshot, CommandError> {
     let tools = ImageTools::get(window.app_handle())?;
     let pins = tools.pins()?;
     pins.entries
-        .get(&label)
+        .get(window.label())
         .map(|pin| pin.snapshot.clone())
         .ok_or_else(|| CommandError::denied("此贴图已关闭。"))
 }
 
-pub(super) fn authorize_output(
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PinDetails {
+    #[serde(flatten)]
+    snapshot: PinSnapshot,
+    ocr_languages: Vec<&'static str>,
+    ocr_unavailable: Option<&'static str>,
+}
+
+#[tauri::command]
+pub(crate) async fn pin_get(
+    window: WebviewWindow,
+    request: PinRequest,
+) -> Result<PinDetails, CommandError> {
+    if window.label() != pin_label(&request.pin_id) {
+        return Err(CommandError::denied("当前窗口未绑定此贴图。"));
+    }
+    let snapshot = pin_snapshot(&window)?;
+    let app = window.app_handle().clone();
+    async_runtime::spawn_blocking(move || {
+        let ocr_languages = ocr_languages(&app);
+        let ocr_unavailable = ocr_languages
+            .is_empty()
+            .then_some("缺少离线识字资源，请使用安装版或完整免安装包。");
+        PinDetails {
+            snapshot,
+            ocr_languages,
+            ocr_unavailable,
+        }
+    })
+    .await
+    .map_err(|_| CommandError::unavailable("无法读取贴图详情。"))
+}
+
+pub(super) fn authorize_image(
     window: &WebviewWindow,
     image: &ImageRef,
 ) -> Result<(), CommandError> {
-    let tools = ImageTools::get(window.app_handle())?;
-    if tools
-        .pins()?
-        .entries
-        .get(window.label())
-        .is_some_and(|pin| pin.snapshot.image == *image)
-    {
-        Ok(())
-    } else {
-        Err(CommandError::denied("当前窗口只能输出自身贴图。"))
+    if pin_snapshot(window)?.image != *image {
+        return Err(CommandError::denied("当前窗口只能处理自身贴图。"));
     }
+    Ok(())
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PinMenuRequest {
     near_cursor: bool,
+    text_selectable: bool,
+    has_text_selection: bool,
 }
 
 #[derive(Serialize)]
@@ -272,6 +294,9 @@ pub(crate) enum PinMenuAction {
     CopyImage,
     SaveImage,
     CopyAndClose,
+    ToggleText,
+    CopySelectedText,
+    CopyAllText,
     Close,
 }
 
@@ -298,7 +323,7 @@ impl Drop for PopupMenu {
 
 fn show_menu(
     window: &WebviewWindow,
-    near_cursor: bool,
+    request: &PinMenuRequest,
     locked: bool,
 ) -> Result<Option<PinMenuSelection>, CommandError> {
     let handle = window
@@ -306,7 +331,7 @@ fn show_menu(
         .map_err(|_| CommandError::io("无法访问贴图窗口。"))?
         .0;
     let mut position = POINT::default();
-    if !near_cursor || unsafe { GetCursorPos(&mut position) } == 0 {
+    if !request.near_cursor || unsafe { GetCursorPos(&mut position) } == 0 {
         let mut bounds = RECT::default();
         if unsafe { GetWindowRect(handle, &mut bounds) } == 0 {
             return Err(CommandError::io("无法定位贴图菜单。"));
@@ -328,8 +353,19 @@ fn show_menu(
         || !append(2, "保存 PNG…")
         || !append(3, "复制并关闭")
         || !separator()
+        || (request.has_text_selection && !append(8, "复制选中文字\tCtrl+C"))
+        || !append(5, "复制全文\tShift+C")
         || !append(
             4,
+            if request.text_selectable {
+                "关闭文字选取\tE"
+            } else {
+                "启用文字选取\tE"
+            },
+        )
+        || !separator()
+        || !append(
+            6,
             if locked {
                 "解除锁定"
             } else {
@@ -337,7 +373,7 @@ fn show_menu(
             },
         )
         || !append(
-            5,
+            7,
             if locked {
                 "关闭贴图"
             } else {
@@ -363,8 +399,11 @@ fn show_menu(
         1 => Some(PinMenuSelection::Action(PinMenuAction::CopyImage)),
         2 => Some(PinMenuSelection::Action(PinMenuAction::SaveImage)),
         3 => Some(PinMenuSelection::Action(PinMenuAction::CopyAndClose)),
-        4 => Some(PinMenuSelection::ToggleLock),
-        5 => Some(PinMenuSelection::Action(PinMenuAction::Close)),
+        4 => Some(PinMenuSelection::Action(PinMenuAction::ToggleText)),
+        5 => Some(PinMenuSelection::Action(PinMenuAction::CopyAllText)),
+        6 => Some(PinMenuSelection::ToggleLock),
+        7 => Some(PinMenuSelection::Action(PinMenuAction::Close)),
+        8 => Some(PinMenuSelection::Action(PinMenuAction::CopySelectedText)),
         _ => None,
     })
 }
@@ -389,7 +428,7 @@ pub(crate) async fn pin_menu(
         let window = app
             .get_webview_window(&label)
             .ok_or_else(|| CommandError::denied("此贴图已关闭。"))?;
-        let selected = show_menu(&window, request.near_cursor, locked)?;
+        let selected = show_menu(&window, &request, locked)?;
         let mut pins = tools.pins()?;
         let snapshot = &mut pins
             .entries

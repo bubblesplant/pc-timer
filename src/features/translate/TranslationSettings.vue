@@ -29,7 +29,7 @@ const credentials = {
   },
   llm: {
     label: 'API Key',
-    help: '使用云端模型需要填写。只在本机运行的模型可以留空。',
+    help: '公网模型需要填写。本机或局域网服务不要求认证时，可留空。',
   },
 }
 
@@ -41,6 +41,7 @@ const feedback = ref('')
 const llm = computed(() => profiles.value?.llm)
 const activeCredential = computed(() => credentials[active.value])
 const busy = computed(() => Boolean(settingsPending.value || translating.value))
+const plainHttp = computed(() => /^http:\/\//i.test(baseUrl.value.trim()))
 const modelDirty = computed(
   () =>
     baseUrl.value.trim() !== (llm.value?.baseUrl ?? '') ||
@@ -120,7 +121,7 @@ onMounted(() => void loadProfiles())
   >
     <div>
       <h2 id="translation-settings-heading">翻译服务</h2>
-      <p class="toolbox-muted">添加凭据后，即可在翻译页选用对应服务。</p>
+      <p class="toolbox-muted">配置完成后，即可在翻译页选用对应服务。</p>
     </div>
 
     <div class="translation-service-list" aria-label="选择要配置的服务">
@@ -152,6 +153,7 @@ onMounted(() => void loadProfiles())
       </div>
     </div>
 
+    <p v-if="settingsError" class="toolbox-warning" role="alert">{{ settingsError }}</p>
     <p v-if="!desktop" class="toolbox-muted">在 Windows 桌面版中配置翻译服务。</p>
     <p v-else-if="settingsPending === 'load'" class="toolbox-muted" role="status">
       正在读取保存的配置…
@@ -179,6 +181,11 @@ onMounted(() => void loadProfiles())
               :disabled="busy"
               spellcheck="false"
               autocomplete="off"
+              :aria-describedby="
+                plainHttp
+                  ? 'translation-model-address-help translation-model-http-warning'
+                  : 'translation-model-address-help'
+              "
               required
             />
           </label>
@@ -196,8 +203,11 @@ onMounted(() => void loadProfiles())
             />
           </label>
         </div>
-        <p class="toolbox-muted">
-          支持 OpenAI 兼容接口。公网使用 HTTPS；本机可用 http://127.0.0.1:11434/v1 等回环地址。
+        <p id="translation-model-address-help" class="toolbox-muted">
+          支持 OpenAI 兼容接口。本机和局域网私有 IPv4 地址可用 HTTP，公网必须使用 HTTPS。
+        </p>
+        <p v-if="plainHttp" id="translation-model-http-warning" class="toolbox-warning">
+          HTTP 不加密待译文字和 API Key，请仅在可信网络中使用。
         </p>
         <button
           type="submit"
@@ -259,7 +269,6 @@ onMounted(() => void loadProfiles())
       </p>
     </template>
 
-    <p v-if="settingsError" class="toolbox-warning" role="alert">{{ settingsError }}</p>
     <button
       v-if="desktop && !profiles && settingsError"
       type="button"

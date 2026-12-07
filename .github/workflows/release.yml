@@ -233,4 +233,4 @@ jobs:
           fi
           gh release create "$tag" "$prefix-setup.exe" "$prefix-setup.exe.sig" "$prefix-portable.zip" "$prefix-portable.exe" SHA256SUMS.txt latest.json \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
-            --title "时区浮标 $tag" "${notes[@]}"
+            --title "泡泡桌面工具 $tag" "${notes[@]}"

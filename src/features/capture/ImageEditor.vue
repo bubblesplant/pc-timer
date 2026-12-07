@@ -825,10 +825,23 @@ function handleKey(event: KeyboardEvent) {
   }
   if (
     textPending.value ||
-    (target instanceof HTMLElement && target.matches('input, textarea, select, [contenteditable]'))
+    (target instanceof Element && target.closest('input, textarea, select, [contenteditable]'))
   )
     return
-  if (event.ctrlKey && event.key.toLowerCase() === 'z') {
+  const key = event.key.toLowerCase()
+  if (
+    event.ctrlKey &&
+    key === 'c' &&
+    !event.shiftKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !actionsDisabled.value &&
+    props.pngSupported &&
+    window.getSelection()?.isCollapsed !== false
+  ) {
+    event.preventDefault()
+    if (!event.repeat) void output('copyImage')
+  } else if (event.ctrlKey && key === 'z') {
     event.preventDefault()
     void apply({ kind: event.shiftKey ? 'redo' : 'undo' })
   }
@@ -1012,21 +1025,12 @@ onUnmounted(() => {
         <button
           type="button"
           class="toolbox-button is-primary"
+          title="复制图片（Ctrl+C）"
+          aria-keyshortcuts="Control+C"
           :disabled="actionsDisabled || !pngSupported"
           @click="output('copyImage')"
         >
           复制图片
-        </button>
-        <button
-          v-if="anchor"
-          type="button"
-          class="toolbox-button is-icon"
-          title="完成截图"
-          aria-label="完成截图"
-          :disabled="actionsDisabled"
-          @click="emit('finish', image)"
-        >
-          <ToolboxIcon name="check" />
         </button>
         <button
           type="button"

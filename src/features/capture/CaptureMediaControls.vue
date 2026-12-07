@@ -321,11 +321,27 @@ const status = computed(() => {
 }
 
 .media-metric.is-recording::before {
-  width: 7px;
-  height: 7px;
+  box-sizing: border-box;
+  width: 13px;
+  height: 13px;
+  flex: none;
+  padding: 2px;
+  border: 1px solid #d7354f;
   border-radius: 50%;
-  background: currentColor;
+  background: #d7354f content-box;
   content: '';
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .media-metric.is-recording::before {
+    animation: recording-dot-pulse 1.2s ease-in-out infinite;
+  }
+}
+
+@keyframes recording-dot-pulse {
+  50% {
+    background-color: #d7354f36;
+  }
 }
 
 .media-status {
@@ -356,6 +372,7 @@ const status = computed(() => {
 }
 
 .media-controls.is-recording-panel {
+  width: 100%;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -364,6 +381,7 @@ const status = computed(() => {
   gap: 3px;
   padding: 4px 7px;
   overflow: auto;
+  border-radius: 0;
 }
 
 .media-controls.is-recording-panel:has(.recording-options) {
@@ -371,7 +389,6 @@ const status = computed(() => {
 }
 
 .media-controls.has-recording-preview {
-  width: 100%;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
 }
 

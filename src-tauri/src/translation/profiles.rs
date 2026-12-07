@@ -13,7 +13,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
 };
 
-use super::providers::{is_loopback, model_endpoint};
+use super::providers::{is_local_model_endpoint, model_endpoint};
 use super::{ModelConfig, ProfileId};
 use crate::toolbox_error::CommandError;
 
@@ -202,7 +202,7 @@ fn snapshot(
     } else {
         let endpoint = model_endpoint(&config.base_url)?;
         let has_secret = configured(ProfileId::Llm, &model_target(&endpoint))?;
-        (has_secret || is_loopback(&endpoint), has_secret)
+        (has_secret || is_local_model_endpoint(&endpoint), has_secret)
     };
     Ok(Profiles {
         baidu: PlatformProfile {
@@ -311,7 +311,7 @@ pub(super) fn resolve(
             }
             let endpoint = model_endpoint(&model.base_url)?;
             let secret = vault::load(&model_target(&endpoint))?;
-            if is_loopback(&endpoint) {
+            if is_local_model_endpoint(&endpoint) {
                 return Ok((Some(model), secret));
             }
             (
@@ -352,12 +352,24 @@ mod tests {
         assert_ne!(original, target("https://models.example:8443/v1"));
         assert_ne!(original, BAIDU_TARGET);
         assert_ne!(original, GOOGLE_TARGET);
+
+        let private = target("http://192.168.1.20:4000/v1");
+        assert_eq!(
+            private,
+            target("http://192.168.1.20:4000/v1/chat/completions")
+        );
+        assert_ne!(private, target("http://192.168.1.21:4000/v1"));
+        assert_ne!(private, target("http://192.168.1.20:4001/v1"));
+        assert_ne!(private, target("http://192.168.1.20:4000/v2"));
+        assert_ne!(private, target("https://192.168.1.20:4000/v1"));
     }
 
     #[test]
     fn model_metadata_is_validated_and_does_not_include_credentials() {
         assert!(validated(config("http://models.example/v1", "example")).is_err());
         assert!(validated(config("https://models.example/v1", "\n")).is_err());
+        let lan_model = validated(config(" http://192.168.1.20:4000/v1 ", "example")).unwrap();
+        assert_eq!(lan_model.base_url, "http://192.168.1.20:4000/v1");
         let model = validated(config(" https://models.example/v1 ", " example ")).unwrap();
         assert_eq!(
             serde_json::to_value(model).unwrap(),

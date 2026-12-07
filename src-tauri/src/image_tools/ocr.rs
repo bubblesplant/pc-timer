@@ -150,14 +150,15 @@ pub(crate) async fn ocr_start(
     request: OcrRequest,
 ) -> Result<JobSnapshot, CommandError> {
     let owner = window.label();
-    if !owner.starts_with("pin-") {
+    if owner.starts_with("pin-") {
+        super::pins::authorize_image(&window, &request.image)?;
+    } else {
         super::require_workspace(owner)?;
     }
     if !matches!(request.language.as_str(), "eng" | "chi_sim" | "eng+chi_sim") {
         return Err(CommandError::invalid("不支持此离线识字语言。"));
     }
     let app = window.app_handle().clone();
-    let image = ImageTools::get(&app)?.get_image(&request.image, owner)?;
     let region = request.region.unwrap_or(ImageRect {
         x: 0,
         y: 0,
@@ -170,7 +171,9 @@ pub(crate) async fn ocr_start(
             "本机安装包缺少经过验证的离线识字引擎或语言模型。",
         ));
     }
+    let image_owner = owner.to_owned();
     start_job(window.app_handle(), owner, JobKind::Ocr, move |control| {
+        let image = ImageTools::get(&app)?.get_image(&request.image, &image_owner)?;
         let resources = Resources::find(&app)
             .filter(|resources| resources.supports(&request.language))
             .ok_or_else(|| CommandError::unavailable("离线识字资源缺失或已改变。"))?;

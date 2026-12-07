@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
 use reqwest::header::HeaderValue;
@@ -106,12 +106,16 @@ pub(super) fn validate_languages(request: &TranslateRequest) -> Result<(), Comma
     languages(request).map(|_| ())
 }
 
-fn loopback_name(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || matches!(host, "127.0.0.1" | "[::1]")
+fn local_model_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || matches!(host, "127.0.0.1" | "[::1]")
+        || host
+            .parse::<Ipv4Addr>()
+            .is_ok_and(|address| address.is_private())
 }
 
-pub(super) fn is_loopback(url: &Url) -> bool {
-    url.host_str().is_some_and(loopback_name)
+pub(super) fn is_local_model_endpoint(url: &Url) -> bool {
+    url.host_str().is_some_and(local_model_host)
 }
 
 pub(super) fn model_endpoint(base_url: &str) -> Result<Url, CommandError> {
@@ -144,10 +148,12 @@ pub(super) fn model_endpoint(base_url: &str) -> Result<Url, CommandError> {
         _ => authority,
     };
     if url.scheme() != "https"
-        && !(url.scheme() == "http" && is_loopback(&url) && loopback_name(literal_host))
+        && !(url.scheme() == "http"
+            && is_local_model_endpoint(&url)
+            && local_model_host(literal_host))
     {
         return Err(CommandError::invalid(
-            "模型接口须使用 HTTPS，只有本机回环地址可使用 HTTP。",
+            "模型接口须使用 HTTPS，只有本机回环地址或局域网私有 IPv4 地址可使用 HTTP。",
         ));
     }
     let path = url.path().trim_end_matches('/');
@@ -172,19 +178,22 @@ fn client(endpoint: &Url) -> Result<Client, CommandError> {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         let _ = rustls::crypto::ring::default_provider().install_default();
     }
-    let loopback = is_loopback(endpoint);
+    let local = is_local_model_endpoint(endpoint);
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .https_only(!loopback)
+        .https_only(!local || endpoint.scheme() != "http")
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60));
-    if loopback {
+    if local {
+        builder = builder.no_proxy();
+    }
+    if endpoint.host_str() == Some("localhost") {
         let localhost = [
             SocketAddr::from(([127, 0, 0, 1], 0)),
             SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 0)),
         ];
-        builder = builder.no_proxy().resolve_to_addrs("localhost", &localhost);
+        builder = builder.resolve_to_addrs("localhost", &localhost);
     }
     builder
         .build()
@@ -236,7 +245,7 @@ fn build_request(
             let model =
                 model.ok_or_else(|| CommandError::unavailable("请在设置中配置模型接口。"))?;
             let endpoint = model_endpoint(&model.base_url)?;
-            let api_key = if is_loopback(&endpoint) {
+            let api_key = if is_local_model_endpoint(&endpoint) {
                 secret.filter(|value| !value.is_empty())
             } else {
                 Some(required_secret(profile, secret)?)
@@ -487,6 +496,7 @@ pub(super) async fn translate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reqwest::header::AUTHORIZATION;
     use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
     use std::net::TcpListener;
     use std::thread;
@@ -502,7 +512,7 @@ mod tests {
     }
 
     #[test]
-    fn canonicalizes_model_endpoints_and_only_allows_plain_http_on_explicit_loopback() {
+    fn canonicalizes_model_endpoints_and_limits_plain_http_to_explicit_local_addresses() {
         for (input, expected) in [
             (
                 "https://api.example.com/v1/",
@@ -524,13 +534,30 @@ mod tests {
                 "http://[::1]:8080/compatible/v1",
                 "http://[::1]:8080/compatible/v1/chat/completions",
             ),
+            (
+                "http://192.168.1.20:4000/v1",
+                "http://192.168.1.20:4000/v1/chat/completions",
+            ),
         ] {
             assert_eq!(model_endpoint(input).unwrap().as_str(), expected);
         }
         for input in [
             "http://api.example.com/v1",
-            "http://192.168.1.20:8080/v1",
+            "http://ollama.local/v1",
+            "http://8.8.8.8/v1",
+            "http://0.0.0.0/v1",
+            "http://169.254.169.254/v1",
+            "http://172.15.255.255/v1",
+            "http://172.32.0.0/v1",
             "http://127.1:8080/v1",
+            "http://192.168.276/v1",
+            "http://3232235796/v1",
+            "http://0xc0a80114/v1",
+            "http://0300.0250.01.024/v1",
+            "http://%31%39%32.168.1.20/v1",
+            "http://192.168.1.20./v1",
+            "http://[::ffff:192.168.1.20]/v1",
+            "http://[fd00::1]/v1",
             "https://user:quoted-secret@api.example.com/v1",
             "https://api.example.com/v1?key=quoted-secret",
             "https://api.example.com/v1#quoted-secret",
@@ -540,6 +567,39 @@ mod tests {
             assert_eq!(error.code, "INVALID_ARGUMENT");
             assert!(!error.message.contains("quoted-secret"));
         }
+    }
+
+    #[test]
+    fn private_models_allow_an_optional_key_and_public_models_still_require_one() {
+        let translation = request(ProfileId::Llm);
+        for address in ["10.0.0.1", "172.16.0.1", "172.31.255.254", "192.168.1.20"] {
+            let model = ModelConfig {
+                base_url: format!("http://{address}:4000/v1"),
+                model: "test-model".to_owned(),
+            };
+            let no_key = build_request(&translation, Some(&model), None)
+                .unwrap()
+                .build()
+                .unwrap();
+            assert!(!no_key.headers().contains_key(AUTHORIZATION));
+            let keyed = build_request(&translation, Some(&model), Some("mock-key"))
+                .unwrap()
+                .build()
+                .unwrap();
+            let authorization = &keyed.headers()[AUTHORIZATION];
+            assert_eq!(authorization, "Bearer mock-key");
+            assert!(authorization.is_sensitive());
+        }
+        let public = ModelConfig {
+            base_url: "https://api.example.com/v1".to_owned(),
+            model: "test-model".to_owned(),
+        };
+        assert_eq!(
+            build_request(&translation, Some(&public), None)
+                .unwrap_err()
+                .code,
+            "NOT_AVAILABLE"
+        );
     }
 
     #[test]

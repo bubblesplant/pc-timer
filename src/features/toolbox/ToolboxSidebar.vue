@@ -19,7 +19,7 @@ const tools = [
     <div class="toolbox-brand">
       <img src="/app-icon.png" width="52" height="52" alt="" />
       <div class="toolbox-brand-copy">
-        <strong>泡泡工具箱</strong>
+        <strong>泡泡桌面工具</strong>
         <span>Bubbles PC</span>
       </div>
     </div>

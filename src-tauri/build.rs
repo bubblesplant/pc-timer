@@ -57,5 +57,5 @@ fn main() {
         "update_download_page",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
-        .expect("无法配置泡泡工具箱的命令权限");
+        .expect("无法配置泡泡桌面工具的命令权限");
 }
