@@ -157,111 +157,110 @@ onUnmounted(() => {
     @expand="setCompact(null)"
   />
 
-  <div v-else class="toolbox-shell" :class="{ 'has-titlebar': desktop }">
-    <ToolboxTitlebar v-if="desktop" :updater="updater" />
+  <div v-else class="toolbox-shell" :class="{ 'is-desktop': desktop }">
     <ToolboxSidebar :page="page" :running="running" @change="page = $event" />
-    <main class="toolbox-content">
-      <header class="toolbox-page-heading">
-        <h1>{{ pageNames[page] }}</h1>
-        <button
-          v-if="running && page !== 'clicker'"
-          type="button"
-          class="toolbox-button"
-          :disabled="!canStop"
-          @click="stop"
-        >
+    <main class="toolbox-workspace">
+      <ToolboxTitlebar :title="pageNames[page]" :desktop="desktop" :updater="updater" />
+      <div v-if="running && page !== 'clicker'" class="toolbox-page-actions">
+        <button type="button" class="toolbox-button" :disabled="!canStop" @click="stop">
           {{ stopping ? '停止中…' : '停止连点' }}
         </button>
-      </header>
+      </div>
 
-      <section v-if="page === 'clock'" class="clock-workspace" aria-label="时间和小钟">
-        <div class="clock-intro">
-          <p class="toolbox-muted">你的时间，不随系统走。</p>
-          <TaskbarModeButtons
-            ref="taskbar-controls"
+      <div class="toolbox-content">
+        <section v-if="page === 'clock'" class="clock-workspace" aria-label="时间和小钟">
+          <div class="clock-intro">
+            <p class="toolbox-muted">你的时间，不随系统走。</p>
+            <TaskbarModeButtons
+              ref="taskbar-controls"
+              :desktop="desktop"
+              :ready="taskbarReady"
+              :busy="compactBusy"
+              @select="setCompact"
+            />
+          </div>
+          <HomeClockCard
+            :reading="homeClock"
+            :date-time="dateTime"
+            :zone-id="homeTimeZone"
+            :zone-label="homeLabel"
+            :disabled="compactBusy"
+            @edit="openTimeZoneDialog('home')"
+          />
+          <SystemClockCard
+            :reading="systemClock"
+            :date-time="dateTime"
+            :zone-id="systemTimeZone?.id"
+            :zone-label="systemLabel"
+            :read-failed="systemReadFailed"
+            :disabled="!desktop || compactBusy"
+            @edit="openTimeZoneDialog('system')"
+          />
+          <footer class="workspace-note">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M12 11v5m0-8h.01" />
+            </svg>
+            <p aria-live="polite">
+              {{
+                notice ||
+                (desktop
+                  ? '首次使用请确认真实时区。修改 Windows 时区不会影响它。'
+                  : '这是网页预览。修改 Windows 时区或使用任务栏时钟，请打开桌面版。')
+              }}
+            </p>
+          </footer>
+          <TimeZoneDialog
+            ref="time-zone-dialog"
+            :home-zone-id="homeTimeZone"
+            :system-zone-id="systemTimeZone?.id"
+            :home-options="homeOptions"
+            :system-options="systemOptions"
+            :loading-system-options="loadingOptions"
+            :load-system-options="loadSystemOptions"
+            :save-home-time-zone="saveHomeTimeZone"
+            :change-system-time-zone="changeSystemTimeZone"
+            :open-windows-settings="openWindowsSettings"
+            @opened="notice = ''"
+            @saved="notice = $event"
+          />
+        </section>
+
+        <div v-else-if="page === 'clicker'" class="clock-workspace">
+          <AutoClickerPanel
             :desktop="desktop"
-            :ready="taskbarReady"
-            :busy="compactBusy"
-            @select="setCompact"
+            :controller="clicker"
+            @shortcuts="page = 'settings'"
           />
         </div>
-        <HomeClockCard
-          :reading="homeClock"
-          :date-time="dateTime"
-          :zone-id="homeTimeZone"
-          :zone-label="homeLabel"
-          :disabled="compactBusy"
-          @edit="openTimeZoneDialog('home')"
+        <CaptureWorkspace
+          v-else-if="page === 'capture'"
+          :desktop="desktop"
+          :controller="capture"
+          @translate="translateSelection"
         />
-        <SystemClockCard
-          :reading="systemClock"
-          :date-time="dateTime"
-          :zone-id="systemTimeZone?.id"
-          :zone-label="systemLabel"
-          :read-failed="systemReadFailed"
-          :disabled="!desktop || compactBusy"
-          @edit="openTimeZoneDialog('system')"
+        <section v-else-if="page === 'pin'" class="toolbox-paper toolbox-planned">
+          <h2>静态贴图</h2>
+          <p class="toolbox-muted">从截图工具条点击「贴到桌面」，即可打开独立置顶的图片窗口。</p>
+          <div>
+            <button type="button" class="toolbox-button" @click="page = 'capture'">
+              前往截图标注
+            </button>
+          </div>
+          <strong>计划中</strong>
+          <p class="toolbox-muted">更多贴图类型、贴图分组和独立拼图将在第二批交付。</p>
+        </section>
+        <TranslationWorkspace
+          v-else-if="page === 'translate'"
+          :controller="translation"
+          @settings="openTranslationSettings"
         />
-        <footer class="workspace-note">
-          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <circle cx="12" cy="12" r="9" />
-            <path d="M12 11v5m0-8h.01" />
-          </svg>
-          <p aria-live="polite">
-            {{
-              notice ||
-              (desktop
-                ? '首次使用请确认真实时区。修改 Windows 时区不会影响它。'
-                : '这是网页预览。修改 Windows 时区或使用任务栏时钟，请打开桌面版。')
-            }}
-          </p>
-        </footer>
-        <TimeZoneDialog
-          ref="time-zone-dialog"
-          :home-zone-id="homeTimeZone"
-          :system-zone-id="systemTimeZone?.id"
-          :home-options="homeOptions"
-          :system-options="systemOptions"
-          :loading-system-options="loadingOptions"
-          :load-system-options="loadSystemOptions"
-          :save-home-time-zone="saveHomeTimeZone"
-          :change-system-time-zone="changeSystemTimeZone"
-          :open-windows-settings="openWindowsSettings"
-          @opened="notice = ''"
-          @saved="notice = $event"
-        />
-      </section>
-
-      <div v-else-if="page === 'clicker'" class="clock-workspace">
-        <AutoClickerPanel :desktop="desktop" :controller="clicker" @shortcuts="page = 'settings'" />
+        <template v-else>
+          <AppUpdateSettings :desktop="desktop" :controller="updater" />
+          <TranslationSettings :controller="translation" />
+          <ShortcutSettings :desktop="desktop" :clicker-running="running" />
+        </template>
       </div>
-      <CaptureWorkspace
-        v-else-if="page === 'capture'"
-        :desktop="desktop"
-        :controller="capture"
-        @translate="translateSelection"
-      />
-      <section v-else-if="page === 'pin'" class="toolbox-paper toolbox-planned">
-        <h2>静态贴图</h2>
-        <p class="toolbox-muted">从截图工具条点击「贴到桌面」，即可打开独立置顶的图片窗口。</p>
-        <div>
-          <button type="button" class="toolbox-button" @click="page = 'capture'">
-            前往截图标注
-          </button>
-        </div>
-        <strong>计划中</strong>
-        <p class="toolbox-muted">更多贴图类型、贴图分组和独立拼图将在第二批交付。</p>
-      </section>
-      <TranslationWorkspace
-        v-else-if="page === 'translate'"
-        :controller="translation"
-        @settings="openTranslationSettings"
-      />
-      <template v-else>
-        <AppUpdateSettings :desktop="desktop" :controller="updater" />
-        <TranslationSettings :controller="translation" />
-        <ShortcutSettings :desktop="desktop" :clicker-running="running" />
-      </template>
     </main>
   </div>
 </template>

@@ -102,7 +102,6 @@ function handleClick(event: MouseEvent) {
 <style scoped>
 .update-shortcut {
   position: relative;
-  margin-inline-end: 7px;
 }
 
 .update-capsule {

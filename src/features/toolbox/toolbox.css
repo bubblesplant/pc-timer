@@ -17,14 +17,15 @@
   grid-template-columns: 188px minmax(0, 1fr);
   min-height: 100dvh;
   background: linear-gradient(128deg, #fbefe9, var(--paper) 42%, #fbf1f2);
+  --workspace-gutter: clamp(12px, 3vw, 30px);
   --blue: var(--primary-ink);
   --muted: var(--muted-ink);
   --line: var(--paper-edge);
 }
 
-.toolbox-shell.has-titlebar {
+.toolbox-shell.is-desktop {
   height: 100dvh;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 
 .toolbox-sidebar {
@@ -35,7 +36,7 @@
   height: 100dvh;
   flex-direction: column;
   gap: 24px;
-  padding: 22px 11px 18px;
+  padding: 12px 11px 18px;
   overflow-y: auto;
   border-right: 1px solid var(--paper-edge);
   background:
@@ -45,7 +46,7 @@
   box-shadow: 1px 0 3px #976b8915;
 }
 
-.has-titlebar .toolbox-sidebar {
+.is-desktop .toolbox-sidebar {
   position: static;
   height: auto;
 }
@@ -135,30 +136,29 @@
   margin-top: auto;
 }
 
+.toolbox-workspace {
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.toolbox-page-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0 var(--workspace-gutter) 10px;
+}
+
 .toolbox-content {
   width: min(100%, 1460px);
   min-width: 0;
-  padding: clamp(12px, 3vw, 30px);
+  padding: 0 var(--workspace-gutter) var(--workspace-gutter);
 }
 
-.has-titlebar .toolbox-content {
+.is-desktop .toolbox-content {
+  min-height: 0;
+  flex: 1;
   overflow: auto;
-}
-
-.toolbox-page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 14px;
-}
-
-.toolbox-page-heading h1 {
-  font-size: clamp(24px, 4vw, 38px);
-  font-weight: 780;
-  line-height: 1.2;
-  letter-spacing: 0.035em;
 }
 
 .toolbox-paper {
@@ -259,7 +259,7 @@
 
   .toolbox-sidebar {
     gap: 18px;
-    padding: 15px 7px 13px;
+    padding: 10px 7px 13px;
     background-size:
       auto 145px,
       auto,

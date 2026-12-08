@@ -4,13 +4,14 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import AppUpdateShortcut from '../update/AppUpdateShortcut.vue'
 
-defineProps<{ updater: UpdateController }>()
+const props = defineProps<{ title: string; desktop: boolean; updater: UpdateController }>()
 
-const appWindow = getCurrentWindow()
+const appWindow = props.desktop ? getCurrentWindow() : undefined
 const maximized = ref(false)
 const maximizeLabel = computed(() => (maximized.value ? '还原' : '最大化'))
 
 async function refreshMaximized() {
+  if (!appWindow) return
   try {
     maximized.value = await appWindow.isMaximized()
   } catch (failure) {
@@ -19,6 +20,7 @@ async function refreshMaximized() {
 }
 
 async function runWindowAction(action: 'minimize' | 'toggleMaximize' | 'close') {
+  if (!appWindow) return
   try {
     await appWindow[action]()
     if (action === 'toggleMaximize') void refreshMaximized()
@@ -28,6 +30,7 @@ async function runWindowAction(action: 'minimize' | 'toggleMaximize' | 'close') 
 }
 
 onMounted(() => {
+  if (!appWindow) return
   void refreshMaximized()
   window.addEventListener('resize', refreshMaximized)
 })
@@ -36,10 +39,21 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
 </script>
 
 <template>
-  <div class="toolbox-titlebar">
-    <div class="titlebar-drag" data-tauri-drag-region aria-hidden="true"></div>
-    <div class="titlebar-controls" role="group" aria-label="窗口操作">
-      <AppUpdateShortcut :controller="updater" />
+  <header class="toolbox-titlebar" :data-tauri-drag-region="desktop ? 'deep' : undefined">
+    <h1>{{ title }}</h1>
+    <AppUpdateShortcut
+      v-if="desktop"
+      :controller="updater"
+      class="titlebar-update"
+      data-tauri-drag-region="false"
+    />
+    <div
+      v-if="desktop"
+      class="titlebar-controls"
+      role="group"
+      aria-label="窗口操作"
+      data-tauri-drag-region="false"
+    >
       <button
         type="button"
         class="titlebar-control"
@@ -75,34 +89,45 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
         </svg>
       </button>
     </div>
-  </div>
+  </header>
 </template>
 
 <style scoped>
 .toolbox-titlebar {
-  display: flex;
-  min-height: 38px;
-  grid-column: 1 / -1;
-  padding-inline-end: 6px;
+  position: relative;
+  z-index: 1;
+  display: grid;
+  flex: none;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px 8px;
+  align-items: center;
+  padding: 6px clamp(10px, 1vw, 14px) 8px var(--workspace-gutter);
   user-select: none;
 }
 
-.titlebar-drag {
-  min-width: 0;
-  flex: 1;
+.toolbox-titlebar h1 {
+  grid-area: 1 / 1;
+  font-size: clamp(24px, 3.25vw, 34px);
+  font-weight: 780;
+  line-height: 1.2;
+  letter-spacing: 0.035em;
+}
+
+.titlebar-update {
+  grid-area: 1 / 2;
 }
 
 .titlebar-controls {
   display: flex;
-  flex: none;
+  grid-area: 1 / 3;
   gap: 2px;
   align-items: center;
 }
 
 .titlebar-control {
   display: inline-flex;
-  width: 40px;
-  min-height: 30px;
+  width: 34px;
+  height: 34px;
   align-items: center;
   justify-content: center;
   padding: 0;
@@ -124,5 +149,20 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
 .titlebar-close:hover {
   background: #f8dce3;
   color: #96334d;
+}
+
+@media (max-width: 470px) {
+  .toolbox-titlebar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .titlebar-update {
+    grid-area: 2 / 1 / auto / -1;
+    justify-self: end;
+  }
+
+  .titlebar-controls {
+    grid-area: 1 / 2;
+  }
 }
 </style>
