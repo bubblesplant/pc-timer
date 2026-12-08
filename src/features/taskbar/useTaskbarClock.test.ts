@@ -19,7 +19,8 @@ const listenEvent = vi.mocked(listen)
 const readStoredPreference = vi.mocked(readPreference)
 const writeStoredPreference = vi.mocked(writePreference)
 const settingsEvent = 'taskbar-settings-requested'
-const appearance = { dark: true, accent: null }
+const compactResponse = { appearance: { dark: false, accent: '#6351ac' }, coverIssue: null }
+const expandedResponse = { appearance: null, coverIssue: null }
 
 function deferred<Value>() {
   let resolve!: (value: Value) => void
@@ -31,16 +32,17 @@ function deferred<Value>() {
 
 function mountTaskbarClock() {
   const onExpand = vi.fn()
+  const onNotice = vi.fn()
   const clock = useTaskbarClock({
     desktop: true,
-    onNotice: vi.fn(),
+    onNotice,
     onExpand,
     isControlFocused: () => false,
     focusControl: vi.fn(),
   })
   const [mounted] = vi.mocked(onMounted).mock.lastCall!
   mounted()
-  return { clock, onExpand }
+  return { clock, onExpand, onNotice }
 }
 
 function requestSettings() {
@@ -57,8 +59,8 @@ beforeEach(() => {
 })
 
 it('coalesces settings requests during entry into compact mode', async () => {
-  const entry = deferred<typeof appearance>()
-  invokeCommand.mockReturnValueOnce(entry.promise).mockResolvedValueOnce(null)
+  const entry = deferred<typeof compactResponse>()
+  invokeCommand.mockReturnValueOnce(entry.promise).mockResolvedValueOnce(expandedResponse)
   const { clock, onExpand } = mountTaskbarClock()
   await vi.waitFor(() => expect(clock.taskbarReady.value).toBe(true))
 
@@ -67,7 +69,7 @@ it('coalesces settings requests during entry into compact mode', async () => {
   requestSettings()
   expect(invokeCommand.mock.calls).toEqual([['set_compact_mode', { mode: 'cover' }]])
 
-  entry.resolve(appearance)
+  entry.resolve(compactResponse)
   await entering
 
   expect(invokeCommand.mock.calls).toEqual([
@@ -81,7 +83,7 @@ it('coalesces settings requests during entry into compact mode', async () => {
 })
 
 it('reopens the native window without changing preferences when settings are already active', async () => {
-  invokeCommand.mockResolvedValueOnce(null)
+  invokeCommand.mockResolvedValueOnce(expandedResponse)
   const { clock, onExpand } = mountTaskbarClock()
   await vi.waitFor(() => expect(clock.taskbarReady.value).toBe(true))
 
@@ -93,11 +95,32 @@ it('reopens the native window without changing preferences when settings are alr
   expect(onExpand).not.toHaveBeenCalled()
 })
 
+it('shows the last cover issue when reopening settings from the tray', async () => {
+  const coverIssue = '无法将原时钟与周围按钮安全分开，未覆盖。〔C6〕'
+  invokeCommand
+    .mockResolvedValueOnce(compactResponse)
+    .mockResolvedValueOnce({ ...expandedResponse, coverIssue })
+  const { clock, onExpand, onNotice } = mountTaskbarClock()
+  await vi.waitFor(() => expect(clock.taskbarReady.value).toBe(true))
+  await clock.setCompact('cover')
+
+  expect(onNotice).toHaveBeenLastCalledWith('')
+  expect(clock.taskbarTheme.value).toBe('light')
+  expect(clock.taskbarAccent.value).toBe(compactResponse.appearance.accent)
+
+  requestSettings()
+  await vi.waitFor(() => expect(clock.compact.value).toBeNull())
+
+  expect(onNotice).toHaveBeenLastCalledWith(`上次未能覆盖原时钟：${coverIssue}`)
+  expect(onExpand).toHaveBeenCalledOnce()
+  expect(clock.compactNotice.value).toBe('')
+})
+
 it('leaves the saved compact mode unchanged on a failed restore and permits a retry', async () => {
   invokeCommand
-    .mockResolvedValueOnce(appearance)
+    .mockResolvedValueOnce(compactResponse)
     .mockRejectedValueOnce('恢复失败')
-    .mockResolvedValueOnce(null)
+    .mockResolvedValueOnce(expandedResponse)
   const { clock, onExpand } = mountTaskbarClock()
   await vi.waitFor(() => expect(clock.taskbarReady.value).toBe(true))
   await clock.setCompact('transparent')
@@ -123,7 +146,7 @@ it('handles a settings request during initialization before restoring saved comp
   const registration = deferred<() => void>()
   listenEvent.mockResolvedValueOnce(vi.fn()).mockReturnValueOnce(registration.promise)
   readStoredPreference.mockReturnValue('cover')
-  invokeCommand.mockResolvedValueOnce(null)
+  invokeCommand.mockResolvedValueOnce(expandedResponse)
   const { clock } = mountTaskbarClock()
 
   requestSettings()

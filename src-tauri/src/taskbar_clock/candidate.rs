@@ -1,6 +1,6 @@
 use windows_sys::Win32::Foundation::RECT;
 
-use super::{contains, intersects};
+use super::{contains, intersects, same_rect};
 
 const BUTTON_CONTROL_TYPE: i32 = 50_000;
 const TEXT_CONTROL_TYPE: i32 = 50_020;
@@ -122,6 +122,57 @@ fn is_shell_layout_container(element: &Element, process: u32) -> bool {
         )
 }
 
+fn is_legacy_task_list_wrapper(
+    elements: &[Element],
+    index: usize,
+    process: u32,
+    taskbar: &RECT,
+    clock_text: &RECT,
+) -> bool {
+    let wrapper = &elements[index];
+    let root = &elements[0];
+    if wrapper.parent != Some(0)
+        || wrapper.process != process
+        || wrapper.framework != "Win32"
+        || wrapper.class != "ReBarWindow32"
+        || wrapper.control_type != PANE_CONTROL_TYPE
+        || root.framework != "Win32"
+        || root.offscreen
+        || root.process != process
+        || !matches!(
+            root.class.as_str(),
+            "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        )
+        || !same_rect(taskbar, &wrapper.bounds)
+        || clock_text.top <= taskbar.top
+        || clock_text.bottom >= taskbar.bottom
+    {
+        return false;
+    }
+
+    let mut children = elements.iter().filter(|child| child.parent == Some(index));
+    let Some(task_list) = children.next() else {
+        return false;
+    };
+    children.next().is_none()
+        && !task_list.offscreen
+        && task_list.framework == "Win32"
+        && task_list.class == "MSTaskSwWClass"
+        && task_list.control_type == PANE_CONTROL_TYPE
+        && task_list.bounds.left == taskbar.left
+        && task_list.bounds.top == taskbar.top
+        && task_list.bounds.bottom == taskbar.bottom
+        && task_list.bounds.right < clock_text.left
+        && elements.iter().enumerate().all(|(child_index, child)| {
+            child.offscreen
+                || !ancestors(elements, child_index).any(|parent| parent == index)
+                || (child.process == process
+                    && has_area(&child.bounds)
+                    && contains(taskbar, &child.bounds)
+                    && !intersects(clock_text, &child.bounds))
+        })
+}
+
 pub(super) fn select_clock(
     process: u32,
     taskbar: &RECT,
@@ -219,6 +270,10 @@ pub(super) fn select_clock(
             continue;
         }
         if intersects(&text, &element.bounds) {
+            if is_legacy_task_list_wrapper(elements, index, process, taskbar, &text) {
+                exclusive_slot = false;
+                continue;
+            }
             return Err(SelectionError::Unsafe);
         }
         exclusive_slot &= !inside_owner && !intersects(&button.bounds, &element.bounds);
@@ -229,7 +284,11 @@ pub(super) fn select_clock(
 
 #[cfg(test)]
 mod tests {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    use windows_sys::Win32::Graphics::Gdi::MONITORINFO;
+
     use super::*;
+    use crate::taskbar_clock::verified_cover_bounds;
 
     const SHELL_PROCESS: u32 = 42;
 
@@ -355,6 +414,56 @@ mod tests {
     }
 
     #[test]
+    fn accepts_only_the_clock_text_beside_the_full_width_legacy_task_list_wrapper() {
+        let taskbar = rect(0, 1152, 1920, 1200);
+        let tasks = rect(0, 1152, 80, 1200);
+        let mut elements = [
+            root(taskbar),
+            xaml(
+                0,
+                PANE_CONTROL_TYPE,
+                "Windows.UI.Input.InputSite.WindowClass",
+                "",
+                taskbar,
+            ),
+            button(
+                1,
+                "SystemTray.OmniButtonRight",
+                rect(1802, 1152, 1826, 1200),
+            ),
+            button(1, "SystemTray.OmniButton", rect(1834, 1152, 1904, 1200)),
+            text(3, TIME_ID, rect(1850, 1160, 1898, 1176)),
+            text(3, DATE_ID, rect(1840, 1176, 1898, 1192)),
+            Element {
+                framework: "Win32".to_owned(),
+                ..xaml(0, PANE_CONTROL_TYPE, "ReBarWindow32", "", taskbar)
+            },
+            Element {
+                framework: "Win32".to_owned(),
+                ..xaml(6, PANE_CONTROL_TYPE, "MSTaskSwWClass", "", tasks)
+            },
+            Element {
+                framework: "Win32".to_owned(),
+                ..xaml(7, PANE_CONTROL_TYPE, "MSTaskListWClass", "", tasks)
+            },
+            button(
+                1,
+                "SystemTray.ShowDesktopButton",
+                rect(1908, 1152, 1920, 1200),
+            ),
+        ];
+        assert_eq!(select(&elements), Ok((1840, 1160, 1898, 1192)));
+
+        elements[8].bounds.right = 1850;
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[8].bounds = RECT::default();
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[8].bounds = tasks;
+        elements[6].bounds.left = 1;
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+    }
+
+    #[test]
     fn limits_the_cover_to_time_on_a_compact_tray_button() {
         let taskbar = rect(0, 1032, 1920, 1080);
         let mut elements = [
@@ -364,7 +473,16 @@ mod tests {
             text(1, DATE_ID, RECT::default()),
         ];
         elements[3].offscreen = true;
-        assert_eq!(select(&elements), Ok((1857, 1056, 1887, 1072)));
+        let clock = select_clock(SHELL_PROCESS, &taskbar, &elements).unwrap();
+        let monitor = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            rcMonitor: rect(0, 0, 1920, 1080),
+            rcWork: rect(0, 0, 1920, 1032),
+            dwFlags: 0,
+        };
+        let cover = verified_cover_bounds(&clock, &taskbar, &monitor, 96).unwrap();
+        assert_eq!(cover.position, PhysicalPosition::new(1857, 1056));
+        assert_eq!(cover.size, PhysicalSize::new(30, 16));
     }
 
     #[test]

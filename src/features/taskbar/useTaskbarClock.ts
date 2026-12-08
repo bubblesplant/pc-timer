@@ -12,6 +12,11 @@ interface TaskbarAppearance {
   accent: string | null
 }
 
+interface CompactModeChange {
+  appearance: TaskbarAppearance | null
+  coverIssue: string | null
+}
+
 interface TaskbarClockOptions {
   desktop: boolean
   onNotice: (message: string) => void
@@ -74,14 +79,16 @@ export function useTaskbarClock({
       taskbarAppearance.value = null
     }
     try {
-      const appearance = await invoke<TaskbarAppearance | null>('set_compact_mode', { mode })
+      const { appearance, coverIssue } = await invoke<CompactModeChange>('set_compact_mode', {
+        mode,
+      })
       if (!mounted || previousMode === mode) {
         return
       }
       taskbarAppearance.value = mode ? (taskbarAppearance.value ?? appearance) : null
       compact.value = mode
       const message = writePreference(compactKey, mode ?? 'false') ? '' : '无法记住小钟模式。'
-      onNotice(message)
+      onNotice(!mode && coverIssue ? `上次未能覆盖原时钟：${coverIssue}` : message)
       compactNotice.value = mode ? message : ''
       if (!mode) {
         onExpand()

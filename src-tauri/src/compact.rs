@@ -52,6 +52,7 @@ struct WindowSnapshot {
     normal: NormalWindow,
     mode: ClockMode,
     clock: Option<TaskbarClock>,
+    cover_issue: Option<String>,
     appearance: TaskbarAppearance,
     tracking: Arc<()>,
 }
@@ -60,6 +61,13 @@ struct WindowSnapshot {
 pub(crate) struct TaskbarAppearance {
     dark: bool,
     accent: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CompactModeChange {
+    appearance: Option<TaskbarAppearance>,
+    cover_issue: Option<String>,
 }
 
 struct NormalWindow {
@@ -393,13 +401,13 @@ fn show_normal(window: &WebviewWindow, handle: HWND, normal: &NormalWindow) -> R
     )
 }
 
-fn place_or_hide<Position>(
-    position: Option<Position>,
-    place: impl FnOnce(&Position) -> bool,
+fn place_or_hide<Position, Failure>(
+    position: Result<Position, Failure>,
+    place: impl FnOnce(&Position) -> Result<(), Failure>,
     hide: impl FnOnce(),
-) -> Option<Position> {
-    let position = position.filter(place);
-    if position.is_none() {
+) -> Result<Position, Failure> {
+    let position = position.and_then(|position| place(&position).map(|()| position));
+    if position.is_err() {
         hide();
     }
     position
@@ -409,7 +417,7 @@ fn refresh_taskbar_clock(
     window: &WebviewWindow,
     handle: HWND,
     tracking: &Weak<()>,
-    clock: Option<TaskbarClock>,
+    clock: Result<TaskbarClock, &'static str>,
 ) {
     let state = window.state::<CompactMode>();
     let Ok(mut state) = state.0.try_lock() else {
@@ -426,13 +434,20 @@ fn refresh_taskbar_clock(
         return;
     };
 
-    previous.clock = place_or_hide(
-        clock,
-        |clock| position_clock(window, handle, clock, previous.mode == ClockMode::Cover).is_ok(),
+    let cover = previous.mode == ClockMode::Cover;
+    let position = place_or_hide(
+        clock.map_err(str::to_owned),
+        |clock| position_clock(window, handle, clock, cover),
         || {
             let _ = hide_clock(handle);
         },
     );
+    previous.cover_issue = if cover {
+        position.as_ref().err().cloned()
+    } else {
+        None
+    };
+    previous.clock = position.ok();
     if previous.clock.is_some() {
         let appearance = taskbar_appearance();
         if appearance != previous.appearance && window.emit(APPEARANCE_EVENT, &appearance).is_ok() {
@@ -452,7 +467,7 @@ fn track_taskbar(window: WebviewWindow, handle: isize, mode: ClockMode) -> Resul
                 if owner.strong_count() == 0 {
                     break;
                 }
-                let clock = taskbar_clock::locate(handle, mode).ok();
+                let clock = taskbar_clock::locate(handle, mode);
                 if owner.strong_count() == 0 {
                     break;
                 }
@@ -475,7 +490,7 @@ fn track_taskbar(window: WebviewWindow, handle: isize, mode: ClockMode) -> Resul
 fn apply_compact_mode(
     window: &WebviewWindow,
     placement: Option<(ClockMode, TaskbarClock)>,
-) -> Result<Option<TaskbarAppearance>, String> {
+) -> Result<CompactModeChange, String> {
     let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
     let state = window.state::<CompactMode>();
     let mut state = state
@@ -496,23 +511,24 @@ fn apply_compact_mode(
                 let tracking = track_taskbar(window.clone(), handle as isize, mode)?;
                 if let Err(error) = position_clock(window, handle, &clock, mode == ClockMode::Cover)
                 {
-                    previous.clock = place_or_hide(
-                        previous.clock,
-                        |clock| {
-                            position_clock(window, handle, clock, previous.mode == ClockMode::Cover)
-                                .is_ok()
-                        },
-                        || {
-                            let _ = hide_clock(handle);
-                        },
-                    );
+                    let restore_cover = previous.mode == ClockMode::Cover;
+                    previous.clock = previous.clock.filter(|clock| {
+                        position_clock(window, handle, clock, restore_cover).is_ok()
+                    });
+                    if previous.clock.is_none() {
+                        let _ = hide_clock(handle);
+                    }
                     return Err(error);
                 }
                 previous.mode = mode;
                 previous.clock = Some(clock);
+                previous.cover_issue = None;
                 previous.tracking = tracking;
             }
-            return Ok(Some(previous.appearance.clone()));
+            return Ok(CompactModeChange {
+                appearance: Some(previous.appearance.clone()),
+                cover_issue: None,
+            });
         }
         if !tray::is_registered(window.app_handle()) {
             return Err("Windows 通知区入口不可用，已保留设置窗口。请稍后再试。".to_owned());
@@ -529,11 +545,17 @@ fn apply_compact_mode(
             normal,
             mode,
             clock: Some(clock),
+            cover_issue: None,
             appearance: appearance.clone(),
             tracking,
         });
-        return Ok(Some(appearance));
-    } else if let Some(previous) = saved.as_ref() {
+        return Ok(CompactModeChange {
+            appearance: Some(appearance),
+            cover_issue: None,
+        });
+    }
+    let mut cover_issue = None;
+    if let Some(previous) = saved.as_mut() {
         if let Err(error) = show_normal(window, handle, &previous.normal) {
             if tray_hidden {
                 let _ = hide_clock(handle);
@@ -545,6 +567,7 @@ fn apply_compact_mode(
             }
             return Err(error);
         }
+        cover_issue = previous.cover_issue.take();
         *saved = None;
     }
     if tray_hidden {
@@ -565,14 +588,17 @@ fn apply_compact_mode(
         let _ = window.show();
     }
     let _ = window.set_focus();
-    Ok(None)
+    Ok(CompactModeChange {
+        appearance: None,
+        cover_issue,
+    })
 }
 
 #[tauri::command]
 pub(crate) async fn set_compact_mode(
     window: WebviewWindow,
     mode: Option<ClockMode>,
-) -> Result<Option<TaskbarAppearance>, String> {
+) -> Result<CompactModeChange, String> {
     if window.label() != "main" {
         return Err("只有主窗口可以切换小钟模式。".to_owned());
     }
@@ -618,18 +644,18 @@ mod tests {
                 position,
                 |position| {
                     visible_at.set(Some(*position));
-                    true
+                    Ok(())
                 },
                 || visible_at.set(None),
             )
         };
 
-        assert_eq!(refresh(Some(100)), Some(100));
+        assert_eq!(refresh(Ok(100)), Ok(100));
         for _tick in 0..10 {
-            assert_eq!(refresh(None), None);
+            assert_eq!(refresh(Err("〔C4〕")), Err("〔C4〕"));
             assert_eq!(visible_at.get(), None);
         }
-        assert_eq!(refresh(Some(200)), Some(200));
+        assert_eq!(refresh(Ok(200)), Ok(200));
         assert_eq!(visible_at.get(), Some(200));
     }
 
@@ -637,8 +663,8 @@ mod tests {
     fn hides_when_windows_rejects_the_position() {
         let hidden = Cell::new(false);
         assert_eq!(
-            place_or_hide(Some(100), |_| false, || hidden.set(true)),
-            None
+            place_or_hide(Ok(100), |_| Err("〔C9〕"), || hidden.set(true)),
+            Err("〔C9〕")
         );
         assert!(hidden.get());
     }

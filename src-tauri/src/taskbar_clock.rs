@@ -267,7 +267,7 @@ fn verified_cover_bounds(
 ) -> Result<PhysicalRect<i32, u32>, &'static str> {
     let bounds = clock_within_taskbar(clock, taskbar, monitor)
         .ok_or("时钟的位置超出了可覆盖的任务栏区域。〔C7〕")?;
-    clock_can_fit(&bounds, dpi, 32, 14)
+    clock_can_fit(&bounds, dpi, 28, 14)
         .then_some(bounds)
         .ok_or("原时钟区域太小，无法清晰显示小钟。〔C8〕")
 }
@@ -523,12 +523,13 @@ mod tests {
     fn fits_verified_compact_clock_text_without_widening_the_overlay() {
         let taskbar = rect(-1920, 1040, 0, 1080);
         let screen = monitor(rect(-1920, 0, 0, 1080), rect(-1920, 0, 0, 1040));
-        let clock = rect(-48, 1049, -8, 1067);
+        let clock = rect(-43, 1049, -8, 1067);
         let bounds = verified_cover_bounds(&clock, &taskbar, &screen, 120).unwrap();
-        assert_eq!(bounds.position, PhysicalPosition::new(-48, 1049));
-        assert_eq!(bounds.size, PhysicalSize::new(40, 18));
-        assert!(verified_cover_bounds(&rect(-47, 1049, -8, 1067), &taskbar, &screen, 120).is_err());
-        assert!(verified_cover_bounds(&rect(-48, 1039, -8, 1057), &taskbar, &screen, 120).is_err());
+        assert_eq!(bounds.position, PhysicalPosition::new(-43, 1049));
+        assert_eq!(bounds.size, PhysicalSize::new(35, 18));
+        assert!(verified_cover_bounds(&rect(-42, 1049, -8, 1067), &taskbar, &screen, 120).is_err());
+        assert!(verified_cover_bounds(&rect(-43, 1049, -8, 1066), &taskbar, &screen, 120).is_err());
+        assert!(verified_cover_bounds(&rect(-43, 1039, -8, 1057), &taskbar, &screen, 120).is_err());
     }
 
     #[test]
