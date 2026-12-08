@@ -296,6 +296,44 @@ it('retains the candidate on failure and ignores old progress when retrying', as
   expect(update.installProgress.value).toBeNull()
 })
 
+it('reports actual download speed even without a total and clears it on failure', async () => {
+  const installing = deferred()
+  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(installing.result)
+  const update = useAppUpdate(true)
+  await update.start()
+
+  vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] })
+  const operation = update.install()
+  try {
+    const progress = sentProgress()
+    progress.onmessage({ phase: 'downloading', downloadedBytes: 100_000, totalBytes: null })
+    expect(update.downloadBytesPerSecond.value).toBeNull()
+
+    vi.advanceTimersByTime(250)
+    progress.onmessage({ phase: 'downloading', downloadedBytes: 600_000, totalBytes: null })
+    vi.advanceTimersByTime(250)
+    expect(update.downloadBytesPerSecond.value).toBe(1_000_000)
+    expect(update.downloadPercent.value).toBeUndefined()
+
+    vi.advanceTimersByTime(500)
+    expect(update.downloadBytesPerSecond.value).toBe(0)
+
+    progress.onmessage({ phase: 'downloading', downloadedBytes: 1_600_000, totalBytes: 4_000_000 })
+    vi.advanceTimersByTime(500)
+    expect(update.downloadBytesPerSecond.value).toBe(2_000_000)
+    expect(update.downloadPercent.value).toBe(40)
+
+    installing.fail({ message: '网络连接失败。' })
+    await operation
+    expect(update.downloadBytesPerSecond.value).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    installing.finish()
+    await operation
+    vi.useRealTimers()
+  }
+})
+
 it('does not contact the updater for the browser preview or when updates are unavailable', async () => {
   const browser = useAppUpdate(false)
   await browser.start()

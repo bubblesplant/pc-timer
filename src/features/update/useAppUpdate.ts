@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { computed, ref, shallowRef } from 'vue'
 import { readPreference, writePreference } from '../../lib/preferences'
 import { toolboxError } from '../toolbox/toolboxApi'
+import { useDownloadSpeed } from './useDownloadSpeed'
 
 interface UpdateInfo {
   version: string
@@ -35,6 +36,7 @@ export function useAppUpdate(desktop: boolean) {
   const checked = ref(false)
   const pending = ref<'info' | 'check' | 'install' | 'downloads' | null>(null)
   const installProgress = shallowRef<UpdateProgressEvent | null>(null)
+  const downloadSpeed = useDownloadSpeed()
   const downloadPercent = computed(() => {
     const progress = installProgress.value
     if (progress?.phase !== 'downloading' || progress.totalBytes === null) return undefined
@@ -129,7 +131,13 @@ export function useAppUpdate(desktop: boolean) {
     try {
       if (action === 'install') {
         const progress = new Channel<UpdateProgressEvent>((event) => {
-          if (!settled) installProgress.value = event
+          if (settled) return
+          installProgress.value = event
+          if (event.phase === 'downloading') {
+            downloadSpeed.record(event.downloadedBytes)
+          } else {
+            downloadSpeed.reset()
+          }
         })
         await invoke('update_install', { progress })
       } else {
@@ -142,6 +150,7 @@ export function useAppUpdate(desktop: boolean) {
       )
     } finally {
       settled = true
+      downloadSpeed.reset()
       installProgress.value = null
       pending.value = null
     }
@@ -155,6 +164,7 @@ export function useAppUpdate(desktop: boolean) {
     checked,
     pending,
     installProgress,
+    downloadBytesPerSecond: downloadSpeed.bytesPerSecond,
     downloadPercent,
     error,
     preferenceWarning,

@@ -20,6 +20,7 @@ import ToolboxSidebar from './features/toolbox/ToolboxSidebar.vue'
 import TranslationSettings from './features/translate/TranslationSettings.vue'
 import TranslationWorkspace from './features/translate/TranslationWorkspace.vue'
 import { useTranslation } from './features/translate/useTranslation'
+import AppUpdateDialog from './features/update/AppUpdateDialog.vue'
 import AppUpdateSettings from './features/update/AppUpdateSettings.vue'
 import { useAppUpdate } from './features/update/useAppUpdate'
 
@@ -34,7 +35,23 @@ const { running, stopping, canStop, stop } = clicker
 const capture = useCaptureWorkspace(desktop)
 const translation = useTranslation(desktop)
 const updater = useAppUpdate(desktop)
-const { available: availableUpdate } = updater
+const updateDialog = useTemplateRef('update-dialog')
+const {
+  available: availableUpdate,
+  pending: pendingUpdate,
+  installProgress,
+  downloadPercent,
+} = updater
+const installingUpdate = computed(() => pendingUpdate.value === 'install')
+const showUpdateShortcut = computed(
+  () => installingUpdate.value || (availableUpdate.value !== null && page.value !== 'settings'),
+)
+const updateShortcutLabel = computed(() => {
+  if (!installingUpdate.value) return '更新'
+  if (installProgress.value?.phase === 'verifying') return '校验中…'
+  if (installProgress.value?.phase === 'installing') return '安装中…'
+  return downloadPercent.value === undefined ? '下载中…' : `下载 ${downloadPercent.value}%`
+})
 
 const pageNames: Record<ToolboxPage, string> = {
   clock: '时区时钟',
@@ -96,6 +113,10 @@ function openTimeZoneDialog(target: 'home' | 'system') {
   if (!compactBusy.value) {
     timeZoneDialog.value?.open(target)
   }
+}
+
+function openUpdateDialog() {
+  updateDialog.value?.open()
 }
 
 function translateSelection(text: string) {
@@ -162,18 +183,19 @@ onUnmounted(() => {
     <main class="toolbox-content">
       <header class="toolbox-page-heading">
         <h1>{{ pageNames[page] }}</h1>
-        <div
-          v-if="(availableUpdate && page !== 'settings') || (running && page !== 'clicker')"
-          class="heading-actions"
-        >
+        <div v-if="showUpdateShortcut || (running && page !== 'clicker')" class="heading-actions">
           <button
-            v-if="availableUpdate && page !== 'settings'"
+            v-if="showUpdateShortcut"
             type="button"
             class="toolbox-button update-shortcut"
-            :title="`查看 v${availableUpdate.version} 更新`"
-            @click="page = 'settings'"
+            aria-haspopup="dialog"
+            :title="availableUpdate ? `查看 v${availableUpdate.version} 更新` : undefined"
+            @click="openUpdateDialog"
           >
-            有新版本
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="m7 11 5-5 5 5M12 6v12" />
+            </svg>
+            {{ updateShortcutLabel }}
           </button>
           <button
             v-if="running && page !== 'clicker'"
@@ -271,11 +293,20 @@ onUnmounted(() => {
         @settings="openTranslationSettings"
       />
       <template v-else>
-        <AppUpdateSettings :desktop="desktop" :controller="updater" />
+        <AppUpdateSettings
+          :desktop="desktop"
+          :controller="updater"
+          @show-update="openUpdateDialog"
+        />
         <TranslationSettings :controller="translation" />
         <ShortcutSettings :desktop="desktop" :clicker-running="running" />
       </template>
     </main>
+    <AppUpdateDialog
+      v-if="availableUpdate || installingUpdate"
+      ref="update-dialog"
+      :controller="updater"
+    />
   </div>
 </template>
 
@@ -287,7 +318,18 @@ onUnmounted(() => {
 }
 
 .update-shortcut {
+  min-height: 30px;
+  padding-inline: 8px 11px;
+  border-color: #e4cdeb;
+  border-radius: 999px;
+  background: #f7ebfa;
   color: var(--primary-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-shortcut svg {
+  width: 15px;
+  height: 15px;
 }
 
 .clock-workspace {
