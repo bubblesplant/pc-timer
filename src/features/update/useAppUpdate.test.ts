@@ -19,8 +19,9 @@ vi.mock('../../lib/preferences', () => ({ readPreference: vi.fn(), writePreferen
 const request = vi.mocked(invoke)
 const readStoredPreference = vi.mocked(readPreference)
 const writeStoredPreference = vi.mocked(writePreference)
-const release = { version: '0.3.11', notes: '修复录屏预览。' }
+const release = { version: '0.3.11', notes: '修复录屏预览。', ready: false }
 const preferenceKey = 'pc-timer:auto-check-updates'
+const autoDownloadKey = 'pc-timer:auto-download-updates'
 
 function deferred<Result = void>() {
   let finish!: (value: Result) => void
@@ -48,9 +49,10 @@ function scheduledUpdates() {
   return updates
 }
 
-function sentProgress() {
-  const [command, args] = request.mock.lastCall ?? []
-  expect(command).toBe('update_install')
+function sentProgress(command: 'update_download' | 'update_install' = 'update_download') {
+  const [actualCommand, args] = request.mock.lastCall ?? []
+  expect(actualCommand).toBe(command)
+  expect(args).toMatchObject({ version: release.version })
   const { progress } = args as { progress: Channel<UpdateProgressEvent> }
   expect(progress).toBeInstanceOf(Channel)
   return progress
@@ -62,22 +64,104 @@ beforeEach(() => {
   writeStoredPreference.mockReset().mockReturnValue(true)
 })
 
-it('checks once on startup without installing or opening the browser', async () => {
+it('checks on startup and in the background without downloading by default', async () => {
   mockStartup().mockResolvedValueOnce(checkResult(1))
   const update = useAppUpdate(true)
 
   expect(update.autoCheck.value).toBe(true)
+  expect(update.autoDownload.value).toBe(false)
   const first = update.start()
   await Promise.all([first, update.start(), update.checkNow()])
   await update.start()
 
   expect(update.available.value).toEqual(release)
   expect(update.canInstall.value).toBe(true)
+  scheduledUpdates().onmessage(checkResult(2, { ...release, version: '0.3.12' }))
+  expect(update.available.value?.version).toBe('0.3.12')
   expect(request.mock.calls).toEqual([
     ['update_info'],
     ['update_schedule', { updates: scheduledUpdates() }],
     ['update_check'],
   ])
+})
+
+it('downloads on startup when opted in without installing the verified package', async () => {
+  readStoredPreference.mockImplementation((key) => (key === autoDownloadKey ? 'true' : null))
+  const complete = deferred<ReturnType<typeof checkResult>>()
+  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(complete.result)
+  const update = useAppUpdate(true)
+  await update.start()
+
+  expect(update.autoDownload.value).toBe(true)
+  const progress = sentProgress()
+  expect(update.pending.value).toBe('install')
+  expect(update.installing.value).toBe(false)
+  complete.finish(checkResult(3, { ...release, ready: true }))
+  await complete.result
+
+  scheduledUpdates().onmessage(checkResult(2))
+  scheduledUpdates().onmessage(checkResult(4, { ...release, ready: true }))
+  expect(update.ready.value).toBe(true)
+  expect(update.pending.value).toBeNull()
+  expect(request.mock.calls).toEqual([
+    ['update_info'],
+    ['update_schedule', { updates: scheduledUpdates() }],
+    ['update_check'],
+    ['update_download', { version: release.version, progress }],
+  ])
+})
+
+it('downloads an already known update when enabled and stops future downloads when unchecked', async () => {
+  const complete = deferred<ReturnType<typeof checkResult>>()
+  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(complete.result)
+  const update = useAppUpdate(true)
+  await update.start()
+
+  update.setAutoDownload(true)
+  const progress = sentProgress()
+  update.setAutoDownload(false)
+  expect(writeStoredPreference.mock.calls).toEqual([
+    [autoDownloadKey, 'true'],
+    [autoDownloadKey, 'false'],
+  ])
+  expect(update.autoCheck.value).toBe(true)
+  expect(update.pending.value).toBe('install')
+  complete.finish(checkResult(2, { ...release, ready: true }))
+  await complete.result
+  expect(update.ready.value).toBe(true)
+
+  scheduledUpdates().onmessage(checkResult(3, { ...release, version: '0.3.12' }))
+  expect(update.available.value?.version).toBe('0.3.12')
+  expect(update.ready.value).toBe(false)
+  expect(request.mock.calls).toEqual([
+    ['update_info'],
+    ['update_schedule', { updates: scheduledUpdates() }],
+    ['update_check'],
+    ['update_download', { version: release.version, progress }],
+  ])
+})
+
+it('retries automatic downloading on a fresh hourly result but not the same check', async () => {
+  readStoredPreference.mockImplementation((key) => (key === autoDownloadKey ? 'true' : null))
+  mockStartup()
+    .mockResolvedValueOnce(checkResult(1, null))
+    .mockRejectedValueOnce({ message: '无法访问 GitHub。' })
+    .mockResolvedValueOnce(checkResult(4, { ...release, ready: true }))
+  const update = useAppUpdate(true)
+  await update.start()
+  const updates = scheduledUpdates()
+
+  updates.onmessage(checkResult(2))
+  await vi.waitFor(() => expect(update.error.value).toBe('无法访问 GitHub。'))
+  expect(update.ready.value).toBe(false)
+  updates.onmessage(checkResult(2))
+  expect(request.mock.calls.filter(([command]) => command === 'update_download')).toHaveLength(1)
+
+  updates.onmessage(checkResult(3))
+  await vi.waitFor(() => expect(update.ready.value).toBe(true))
+  expect(update.error.value).toBe('')
+  expect(request.mock.calls.filter(([command]) => command === 'update_download')).toHaveLength(2)
+  expect(request.mock.calls.some(([command]) => command === 'update_install')).toBe(false)
 })
 
 it('retains manual checks when automatic checks are disabled', async () => {
@@ -180,13 +264,16 @@ it('only applies the newest result across scheduled and manual checks', async ()
   ])
 })
 
-it('allows a portable build to check and open downloads but never install', async () => {
+it('lets portable builds check and open downloads but never fetch or install in-app', async () => {
+  readStoredPreference.mockImplementation((key) => (key === autoDownloadKey ? 'true' : null))
   mockStartup('portable').mockResolvedValueOnce(checkResult(1))
   const update = useAppUpdate(true)
   await update.start()
 
   expect(update.available.value).toEqual(release)
+  expect(update.canAutoDownload.value).toBe(false)
   expect(update.canInstall.value).toBe(false)
+  await update.download()
   await update.install()
   await update.openDownloads()
   expect(request.mock.calls).toEqual([
@@ -213,12 +300,18 @@ it('lets a failed startup check be retried manually', async () => {
 })
 
 it('tracks real progress and the separate verification and installation stages', async () => {
+  const downloading = deferred<ReturnType<typeof checkResult>>()
   const installing = deferred()
-  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(installing.result)
+  mockStartup()
+    .mockResolvedValueOnce(checkResult(1))
+    .mockReturnValueOnce(downloading.result)
+    .mockReturnValueOnce(installing.result)
   const update = useAppUpdate(true)
   await update.start()
 
-  const operation = update.install()
+  await update.install()
+  expect(request.mock.lastCall).toEqual(['update_check'])
+  const operation = update.download()
   const progress = sentProgress()
   expect(update.installProgress.value).toBeNull()
   expect(update.downloadPercent.value).toBeUndefined()
@@ -238,52 +331,92 @@ it('tracks real progress and the separate verification and installation stages',
   progress.onmessage({ phase: 'verifying' })
   expect(update.installProgress.value).toEqual({ phase: 'verifying' })
   expect(update.downloadPercent.value).toBeUndefined()
-  progress.onmessage({ phase: 'installing' })
+  downloading.finish(checkResult(2, { ...release, ready: true }))
+  await operation
+  expect(update.ready.value).toBe(true)
+  expect(update.installProgress.value).toBeNull()
+  expect(update.pending.value).toBeNull()
+
+  const restart = update.install()
+  const installEvents = sentProgress('update_install')
+  installEvents.onmessage({ phase: 'installing' })
   expect(update.installProgress.value).toEqual({ phase: 'installing' })
   expect(update.pending.value).toBe('install')
+  expect(update.installing.value).toBe(true)
 
   installing.finish()
-  await operation
-  progress.onmessage({ phase: 'installing' })
+  await restart
+  installEvents.onmessage({ phase: 'installing' })
   expect(update.installProgress.value).toBeNull()
   expect(update.pending.value).toBeNull()
 })
 
-it('retains the candidate on failure and ignores old progress when retrying', async () => {
-  const installing = deferred()
-  const retrying = deferred()
+it('keeps the verified package if installation is cancelled or blocked by other tools', async () => {
   mockStartup()
     .mockResolvedValueOnce(checkResult(1))
-    .mockReturnValueOnce(installing.result)
+    .mockResolvedValueOnce(checkResult(2, { ...release, ready: true }))
+    .mockRejectedValueOnce({ message: '请先保存录屏。' })
+    .mockResolvedValueOnce(undefined)
+  const update = useAppUpdate(true)
+  await update.start()
+  await update.download()
+  await update.install()
+
+  expect(update.ready.value).toBe(true)
+  expect(update.error.value).toBe('请先保存录屏。')
+  await update.download()
+  await update.install()
+  expect(update.error.value).toBe('')
+  expect(request.mock.calls.map(([command]) => command)).toEqual([
+    'update_info',
+    'update_schedule',
+    'update_check',
+    'update_download',
+    'update_install',
+    'update_install',
+  ])
+})
+
+it('retains the candidate on failure and ignores old progress when retrying', async () => {
+  const downloading = deferred<ReturnType<typeof checkResult>>()
+  const retrying = deferred<ReturnType<typeof checkResult>>()
+  mockStartup()
+    .mockResolvedValueOnce(checkResult(1))
+    .mockReturnValueOnce(downloading.result)
     .mockReturnValueOnce(retrying.result)
   const update = useAppUpdate(true)
   await update.start()
   const updates = scheduledUpdates()
 
-  const first = update.install()
+  const first = update.download()
   const firstProgress = sentProgress()
   firstProgress.onmessage({ phase: 'downloading', downloadedBytes: 256, totalBytes: 1024 })
   expect(update.downloadPercent.value).toBe(25)
   expect(update.pending.value).toBe('install')
-  await Promise.all([update.install(), update.openDownloads(), update.checkNow()])
+  await Promise.all([
+    update.download(),
+    update.install(),
+    update.openDownloads(),
+    update.checkNow(),
+  ])
   expect(request.mock.calls).toEqual([
     ['update_info'],
     ['update_schedule', { updates }],
     ['update_check'],
-    ['update_install', { progress: firstProgress }],
+    ['update_download', { version: release.version, progress: firstProgress }],
   ])
-  installing.fail({ message: '请先保存录屏。' })
+  downloading.fail({ message: '网络连接失败。' })
   await first
 
   expect(update.pending.value).toBeNull()
   expect(update.installProgress.value).toBeNull()
-  expect(update.error.value).toBe('请先保存录屏。')
+  expect(update.error.value).toBe('网络连接失败。')
   expect(update.canInstall.value).toBe(true)
   updates.onmessage(checkResult(2))
-  expect(update.error.value).toBe('请先保存录屏。')
+  expect(update.error.value).toBe('网络连接失败。')
   expect(update.available.value).toEqual(release)
 
-  const retry = update.install()
+  const retry = update.download()
   const retryProgress = sentProgress()
   expect(retryProgress).not.toBe(firstProgress)
   expect(update.error.value).toBe('')
@@ -291,19 +424,19 @@ it('retains the candidate on failure and ignores old progress when retrying', as
   expect(update.installProgress.value).toBeNull()
   retryProgress.onmessage({ phase: 'downloading', downloadedBytes: 512, totalBytes: 1024 })
   expect(update.downloadPercent.value).toBe(50)
-  retrying.finish()
+  retrying.finish(checkResult(3, { ...release, ready: true }))
   await retry
   expect(update.installProgress.value).toBeNull()
 })
 
 it('reports actual download speed even without a total and clears it on failure', async () => {
-  const installing = deferred()
-  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(installing.result)
+  const downloading = deferred<ReturnType<typeof checkResult>>()
+  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(downloading.result)
   const update = useAppUpdate(true)
   await update.start()
 
   vi.useFakeTimers({ toFake: ['performance', 'setInterval', 'clearInterval'] })
-  const operation = update.install()
+  const operation = update.download()
   try {
     const progress = sentProgress()
     progress.onmessage({ phase: 'downloading', downloadedBytes: 100_000, totalBytes: null })
@@ -323,12 +456,12 @@ it('reports actual download speed even without a total and clears it on failure'
     expect(update.downloadBytesPerSecond.value).toBe(2_000_000)
     expect(update.downloadPercent.value).toBe(40)
 
-    installing.fail({ message: '网络连接失败。' })
+    downloading.fail({ message: '网络连接失败。' })
     await operation
     expect(update.downloadBytesPerSecond.value).toBeNull()
     expect(vi.getTimerCount()).toBe(0)
   } finally {
-    installing.finish()
+    downloading.finish(checkResult(2, { ...release, ready: true }))
     await operation
     vi.useRealTimers()
   }
@@ -362,4 +495,16 @@ it('reports when the automatic check preference could not be saved', async () =>
   await update.setAutoCheck(true)
   expect(update.autoCheck.value).toBe(true)
   expect(update.preferenceWarning.value).toContain('无法保存')
+})
+
+it('uses the new download preference for the current run if storage is unavailable', async () => {
+  writeStoredPreference.mockReturnValue(false)
+  mockStartup().mockResolvedValueOnce(checkResult(1, null))
+  const update = useAppUpdate(true)
+  await update.start()
+
+  update.setAutoDownload(true)
+  expect(update.autoDownload.value).toBe(true)
+  expect(update.preferenceWarning.value).toContain('无法保存自动下载设置')
+  expect(request.mock.lastCall).toEqual(['update_check'])
 })

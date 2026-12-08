@@ -54,6 +54,7 @@ fn main() {
         "update_info",
         "update_check",
         "update_schedule",
+        "update_download",
         "update_install",
         "update_download_page",
     ]);

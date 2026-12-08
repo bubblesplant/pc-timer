@@ -1,7 +1,8 @@
+mod cache;
 mod schedule;
 mod windows;
 
-use std::sync::Mutex as SyncMutex;
+use std::sync::{Arc, Mutex as SyncMutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -24,14 +25,66 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Default)]
 pub(crate) struct AppUpdate {
     checked: Mutex<CheckedUpdate>,
+    checking: Mutex<()>,
+    package_operation: Mutex<()>,
     scheduled: SyncMutex<Option<async_runtime::JoinHandle<()>>>,
     work: RwLock<()>,
 }
 
 #[derive(Default)]
 struct CheckedUpdate {
-    candidate: Option<Update>,
+    candidate: Option<UpdateCandidate>,
     revision: u64,
+}
+
+struct UpdateCandidate {
+    update: Update,
+    package: Option<Arc<Vec<u8>>>,
+}
+
+impl UpdateCandidate {
+    fn matches(&self, update: &Update) -> bool {
+        self.update.version == update.version
+            && self.update.download_url == update.download_url
+            && self.update.signature == update.signature
+    }
+}
+
+impl CheckedUpdate {
+    fn select(&self, version: &str) -> Result<&UpdateCandidate, CommandError> {
+        self.candidate
+            .as_ref()
+            .filter(|candidate| candidate.update.version == version)
+            .ok_or_else(stale_release)
+    }
+
+    fn replace(&mut self, update: Option<Update>, restored: Option<Vec<u8>>) -> UpdateCheckResult {
+        let previous = self.candidate.take();
+        self.candidate = update.map(|update| UpdateCandidate {
+            package: previous
+                .filter(|candidate| candidate.matches(&update))
+                .and_then(|candidate| candidate.package)
+                .or_else(|| restored.map(Arc::new)),
+            update,
+        });
+        self.revision += 1;
+        self.result()
+    }
+
+    fn result(&self) -> UpdateCheckResult {
+        UpdateCheckResult {
+            revision: self.revision,
+            available: self.candidate.as_ref().map(|candidate| AvailableUpdate {
+                version: candidate.update.version.clone(),
+                notes: candidate
+                    .update
+                    .body
+                    .as_ref()
+                    .map(|body| body.chars().take(5000).collect()),
+                ready: candidate.package.is_some(),
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -52,6 +105,7 @@ pub(crate) struct UpdateInfo {
 pub(crate) struct AvailableUpdate {
     version: String,
     notes: Option<String>,
+    ready: bool,
 }
 
 #[derive(Serialize)]
@@ -129,9 +183,13 @@ fn require_installed(app: &AppHandle) -> Result<(), CommandError> {
         Ok(())
     } else {
         Err(CommandError::denied(
-            "仅安装版支持应用内安装更新。请前往官方下载新版。",
+            "仅安装版支持在应用内下载和安装更新。请前往官方下载新版。",
         ))
     }
+}
+
+fn stale_release() -> CommandError {
+    CommandError::stale("更新版本已变更，请重新检查更新。")
 }
 
 fn is_official_installer(version: &str, url: &Url) -> bool {
@@ -208,10 +266,10 @@ pub(crate) fn update_info(window: WebviewWindow) -> Result<UpdateInfo, CommandEr
 
 async fn check_release(app: &AppHandle) -> Result<UpdateCheckResult, CommandError> {
     let state = app.state::<AppUpdate>();
-    let mut checked = state
-        .checked
+    let _checking = state
+        .checking
         .try_lock()
-        .map_err(|_| CommandError::busy("正在处理更新，请稍候。"))?;
+        .map_err(|_| CommandError::busy("正在检查更新，请稍候。"))?;
     let updater = app
         .updater_builder()
         .target("windows-x86_64")
@@ -228,19 +286,29 @@ async fn check_release(app: &AppHandle) -> Result<UpdateCheckResult, CommandErro
     {
         return Err(CommandError::denied("更新清单没有有效的官方安装包。"));
     }
-    let available = update.as_ref().map(|update| AvailableUpdate {
-        version: update.version.clone(),
-        notes: update
-            .body
+    let mut restored = None;
+    if let Some(update) = &update {
+        let is_new_candidate = !state
+            .checked
+            .lock()
+            .await
+            .candidate
             .as_ref()
-            .map(|body| body.chars().take(5000).collect()),
-    });
-    checked.candidate = update;
-    checked.revision += 1;
-    Ok(UpdateCheckResult {
-        revision: checked.revision,
-        available,
-    })
+            .is_some_and(|candidate| candidate.matches(update));
+        if is_new_candidate
+            && mode(app) == Mode::Installed
+            && let Some(path) = cache::path(app)
+        {
+            let update = update.clone();
+            restored = async_runtime::spawn_blocking(move || {
+                cache::restore(&path, |bytes| update.verify(bytes).is_ok())
+            })
+            .await
+            .ok()
+            .flatten();
+        }
+    }
+    Ok(state.checked.lock().await.replace(update, restored))
 }
 
 #[tauri::command]
@@ -299,22 +367,26 @@ pub(crate) fn stop_scheduled_checks(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub(crate) async fn update_install(
+pub(crate) async fn update_download(
     window: WebviewWindow,
+    version: String,
     progress: Channel<InstallProgress>,
-) -> Result<(), CommandError> {
+) -> Result<UpdateCheckResult, CommandError> {
     let app = require_main(&window)?;
     require_installed(app)?;
-    require_idle(app)?;
     let state = app.state::<AppUpdate>();
-    let checked = state
-        .checked
+    let _operation = state
+        .package_operation
         .try_lock()
-        .map_err(|_| CommandError::busy("正在处理更新，请稍候。"))?;
-    let mut update = checked
-        .candidate
-        .clone()
-        .ok_or_else(|| CommandError::stale("请先检查更新。"))?;
+        .map_err(|_| CommandError::busy("正在下载或安装更新，请稍候。"))?;
+    let mut update = {
+        let checked = state.checked.lock().await;
+        let candidate = checked.select(&version)?;
+        if candidate.package.is_some() {
+            return Ok(checked.result());
+        }
+        candidate.update.clone()
+    };
     update.timeout = Some(DOWNLOAD_TIMEOUT);
     let mut download = DownloadProgress::default();
     let bytes = update
@@ -331,11 +403,48 @@ pub(crate) async fn update_install(
         .await
         .map_err(package_error)?;
 
+    let mut checked = state.checked.lock().await;
+    let candidate = checked
+        .candidate
+        .as_mut()
+        .filter(|candidate| candidate.matches(&update))
+        .ok_or_else(stale_release)?;
+    let bytes = Arc::new(bytes);
+    if let Some(path) = cache::path(app) {
+        let bytes = Arc::clone(&bytes);
+        let _ = async_runtime::spawn_blocking(move || cache::persist(&path, &bytes)).await;
+    }
+    candidate.package = Some(bytes);
+    checked.revision += 1;
+    Ok(checked.result())
+}
+
+#[tauri::command]
+pub(crate) async fn update_install(
+    window: WebviewWindow,
+    version: String,
+    progress: Channel<InstallProgress>,
+) -> Result<(), CommandError> {
+    let app = require_main(&window)?;
+    require_installed(app)?;
+    let state = app.state::<AppUpdate>();
+    let _operation = state
+        .package_operation
+        .try_lock()
+        .map_err(|_| CommandError::busy("正在下载或安装更新，请稍候。"))?;
+    let (update, bytes) = {
+        let checked = state.checked.lock().await;
+        let candidate = checked.select(&version)?;
+        let bytes = candidate
+            .package
+            .clone()
+            .ok_or_else(|| CommandError::stale("请先下载更新包，再安装更新。"))?;
+        (candidate.update.clone(), bytes)
+    };
     let _install = state
         .work
         .try_write()
         .map_err(|_| CommandError::busy("有工具正在处理任务，请结束后再安装更新。"))?;
-    require_installed(app)?;
     require_idle(app)?;
     if image_tools::has_unsaved_images(app)? {
         let main = window.clone();
@@ -343,8 +452,12 @@ pub(crate) async fn update_install(
             return Err(CommandError::cancelled("已取消安装，截图仍保留。"));
         }
     }
+    let checked = state.checked.lock().await;
+    if !checked.select(&version)?.matches(&update) {
+        return Err(stale_release());
+    }
     let _ = progress.send(InstallProgress::Installing);
-    async_runtime::spawn_blocking(move || update.install(bytes).map_err(package_error))
+    async_runtime::spawn_blocking(move || update.install(bytes.as_slice()).map_err(package_error))
         .await
         .map_err(|_| CommandError::io("更新安装任务未能完成。"))?
 }
@@ -396,6 +509,25 @@ mod tests {
         assert_eq!(
             package_error(Error::MissingSignedVersion).code,
             "PERMISSION_DENIED"
+        );
+    }
+
+    #[test]
+    fn update_results_report_readiness_and_no_candidate_cannot_be_selected() {
+        let mut checked = CheckedUpdate::default();
+        assert_eq!(checked.select("0.5.7").err(), Some(stale_release()));
+        assert_eq!(
+            serde_json::to_value(checked.replace(None, Some(vec![0]))).unwrap(),
+            serde_json::json!({ "revision": 1, "available": null })
+        );
+        assert_eq!(
+            serde_json::to_value(AvailableUpdate {
+                version: "0.5.7".into(),
+                notes: None,
+                ready: true,
+            })
+            .unwrap(),
+            serde_json::json!({ "version": "0.5.7", "notes": null, "ready": true })
         );
     }
 

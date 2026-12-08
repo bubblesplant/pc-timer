@@ -90,6 +90,7 @@ fn main() {
             app_update::update_info,
             app_update::update_check,
             app_update::update_schedule,
+            app_update::update_download,
             app_update::update_install,
             app_update::update_download_page,
         ])

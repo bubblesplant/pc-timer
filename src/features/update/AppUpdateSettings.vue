@@ -8,14 +8,20 @@ const {
   info,
   available,
   autoCheck,
+  autoDownload,
   schedulingAutoCheck,
   checked,
   pending,
+  ready,
+  installing,
+  installProgress,
   error,
   preferenceWarning,
   canCheck,
+  canAutoDownload,
   canInstall,
   setAutoCheck,
+  setAutoDownload,
   checkNow,
   openDownloads,
 } = props.controller
@@ -31,7 +37,11 @@ const guidance = computed(() => {
 const status = computed(() => {
   if (pending.value === 'info') return '正在读取当前版本…'
   if (pending.value === 'check') return '正在检查更新…'
-  if (pending.value === 'install') return '正在更新…'
+  if (pending.value === 'install') {
+    if (installing.value) return '正在安装更新…'
+    return installProgress.value?.phase === 'verifying' ? '正在校验更新…' : '正在下载更新…'
+  }
+  if (ready.value) return '更新已下载，等待重启。'
   if (available.value) return `发现新版本 v${available.value.version}`
   return checked.value ? '已是最新版本。' : ''
 })
@@ -56,6 +66,20 @@ const status = computed(() => {
       />
       自动检查更新（启动时及每小时）
     </label>
+    <div v-if="canAutoDownload" class="update-auto-download">
+      <label class="update-preference">
+        <input
+          type="checkbox"
+          :checked="autoDownload"
+          aria-describedby="update-auto-download-help"
+          @change="setAutoDownload(($event.currentTarget as HTMLInputElement).checked)"
+        />
+        自动下载更新
+      </label>
+      <p id="update-auto-download-help" class="toolbox-muted update-preference-help">
+        检查发现新版时自动下载，手动检查也适用。不会自动安装或重启。
+      </p>
+    </div>
     <p v-if="preferenceWarning" class="toolbox-warning" role="status">{{ preferenceWarning }}</p>
     <p v-if="status" class="update-status" role="status">{{ status }}</p>
     <p v-if="error" class="toolbox-warning" role="alert">{{ error }}</p>
@@ -68,7 +92,7 @@ const status = computed(() => {
         aria-haspopup="dialog"
         @click="emit('showUpdate')"
       >
-        {{ pending === 'install' ? '查看下载进度' : '查看更新' }}
+        {{ pending === 'install' ? '查看更新进度' : ready ? '重启更新' : '查看更新' }}
       </button>
       <button
         v-if="canCheck || !info"
@@ -146,6 +170,11 @@ const status = computed(() => {
 .update-preference input {
   margin: 0;
   accent-color: var(--primary-ink);
+}
+
+.update-preference-help {
+  margin-inline-start: 22px;
+  font-size: 12px;
 }
 
 .update-status {

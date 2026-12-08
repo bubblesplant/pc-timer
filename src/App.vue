@@ -40,19 +40,22 @@ const updateDialog = useTemplateRef('update-dialog')
 const {
   available: availableUpdate,
   pending: pendingUpdate,
+  ready: updateReady,
+  installing: installingUpdate,
   installProgress,
   downloadPercent,
 } = updater
-const installingUpdate = computed(() => pendingUpdate.value === 'install')
-const opensUpdateDialog = computed(() => installingUpdate.value || availableUpdate.value !== null)
+const updateBusy = computed(() => pendingUpdate.value === 'install')
+const opensUpdateDialog = computed(() => updateBusy.value || availableUpdate.value !== null)
 const updateShortcutLabel = computed(() => {
-  if (!installingUpdate.value) return '更新'
+  if (!updateBusy.value) return updateReady.value ? '重启更新' : '更新'
   if (installProgress.value?.phase === 'verifying') return '校验中…'
-  if (installProgress.value?.phase === 'installing') return '安装中…'
+  if (installingUpdate.value) return '安装中…'
   return downloadPercent.value === undefined ? '下载中…' : `下载 ${downloadPercent.value}%`
 })
 const updateShortcutTitle = computed(() => {
-  if (installingUpdate.value) return '查看更新进度'
+  if (updateBusy.value) return '查看更新进度'
+  if (updateReady.value) return '更新已下载，查看重启选项'
   if (availableUpdate.value) return `查看 v${availableUpdate.value.version} 更新`
   return '打开应用更新设置'
 })

@@ -8,11 +8,14 @@ const {
   info,
   available,
   pending,
+  ready,
+  installing,
   canInstall,
   installProgress,
   downloadPercent,
   downloadBytesPerSecond,
   error,
+  download,
   install,
   openDownloads,
 } = props.controller
@@ -40,11 +43,12 @@ defineExpose({ open })
       <p v-if="info" class="toolbox-muted">当前版本 v{{ info.version }}</p>
     </header>
 
-    <div v-if="pending === 'install'" class="update-dialog-transfer">
+    <div v-if="pending === 'install' || ready" class="update-dialog-transfer">
       <UpdateDownloadProgress
-        :progress="installProgress"
+        :progress="installProgress ?? (installing ? { phase: 'installing' } : null)"
         :percent="downloadPercent"
         :bytes-per-second="downloadBytesPerSecond"
+        :ready="ready && pending !== 'install'"
       />
     </div>
 
@@ -55,22 +59,33 @@ defineExpose({ open })
 
     <footer class="update-dialog-footer">
       <p v-if="error" class="toolbox-warning" role="alert">{{ error }}</p>
-      <p v-else-if="pending !== 'install' && canInstall" class="toolbox-muted">
-        安装时会退出应用，请先保存截图和录屏。
+      <p v-else-if="pending !== 'install' && canInstall && !ready" class="toolbox-muted">
+        下载不会退出应用。下载完成后，你可以选择何时重启更新。
       </p>
       <div class="update-dialog-actions">
         <button class="toolbox-button" type="button" autofocus @click="close">
           {{ pending === 'install' ? '收起' : '稍后' }}
         </button>
-        <button
-          v-if="canInstall && pending !== 'install'"
-          class="toolbox-button is-primary"
-          type="button"
-          :disabled="Boolean(pending)"
-          @click="install"
-        >
-          下载并安装
-        </button>
+        <template v-if="canInstall && pending !== 'install'">
+          <button
+            v-if="ready"
+            class="toolbox-button is-primary"
+            type="button"
+            :disabled="Boolean(pending)"
+            @click="install"
+          >
+            重启更新
+          </button>
+          <button
+            v-else
+            class="toolbox-button is-primary"
+            type="button"
+            :disabled="Boolean(pending)"
+            @click="download"
+          >
+            下载更新
+          </button>
+        </template>
         <button
           v-else-if="info?.mode === 'portable'"
           class="toolbox-button is-primary"

@@ -6,6 +6,7 @@ const props = defineProps<{
   progress: UpdateProgressEvent | null
   percent?: number
   bytesPerSecond: number | null
+  ready: boolean
 }>()
 
 const sizeUnits = ['B', 'KB', 'MB', 'GB']
@@ -14,7 +15,15 @@ const phaseLabel = {
   preparing: '正在准备下载…',
   downloading: '正在下载更新…',
   verifying: '正在校验更新签名…',
-  installing: '正在启动安装程序…',
+  ready: '更新已下载',
+  installing: '正在准备安装…',
+}
+const phaseDetail = {
+  preparing: '等待下载服务器响应',
+  downloading: '正在计算下载速度…',
+  verifying: '校验通过后即可重启更新。',
+  ready: '重启前请保存截图和录屏。',
+  installing: '安装开始后，应用将退出。',
 }
 
 function formatBytes(bytes: number) {
@@ -27,7 +36,7 @@ function formatBytes(bytes: number) {
   return `${sizeFormat.format(size)} ${sizeUnits[unit]}`
 }
 
-const phase = computed(() => props.progress?.phase ?? 'preparing')
+const phase = computed(() => (props.ready ? 'ready' : (props.progress?.phase ?? 'preparing')))
 const transferring = computed(() => phase.value === 'preparing' || phase.value === 'downloading')
 const indeterminate = computed(() => transferring.value && props.percent === undefined)
 const ringLabel = computed(() => {
@@ -72,18 +81,11 @@ const downloadSize = computed(() => {
     </div>
     <div class="update-transfer-details">
       <p class="update-transfer-phase" role="status">{{ phaseLabel[phase] }}</p>
-      <template v-if="transferring">
-        <p v-if="bytesPerSecond !== null" class="update-transfer-speed">
-          {{ formatBytes(bytesPerSecond) }}/s
-        </p>
-        <p v-else class="update-transfer-meta">
-          {{ phase === 'preparing' ? '等待下载服务器响应' : '正在计算下载速度…' }}
-        </p>
-        <p v-if="downloadSize" class="update-transfer-meta">{{ downloadSize }}</p>
-      </template>
-      <p v-else class="update-transfer-meta">
-        {{ phase === 'verifying' ? '下载完成，校验通过后会开始安装。' : '应用即将退出。' }}
+      <p v-if="transferring && bytesPerSecond !== null" class="update-transfer-speed">
+        {{ formatBytes(bytesPerSecond) }}/s
       </p>
+      <p v-else class="update-transfer-meta">{{ phaseDetail[phase] }}</p>
+      <p v-if="downloadSize" class="update-transfer-meta">{{ downloadSize }}</p>
     </div>
   </div>
 </template>

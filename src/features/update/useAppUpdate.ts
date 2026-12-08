@@ -12,6 +12,7 @@ interface UpdateInfo {
 interface AvailableUpdate {
   version: string
   notes: string | null
+  ready: boolean
 }
 
 interface UpdateCheckResult {
@@ -25,6 +26,7 @@ export type UpdateProgressEvent =
   | { phase: 'installing' }
 
 const autoCheckKey = 'pc-timer:auto-check-updates'
+const autoDownloadKey = 'pc-timer:auto-download-updates'
 
 export type UpdateController = ReturnType<typeof useAppUpdate>
 
@@ -32,9 +34,11 @@ export function useAppUpdate(desktop: boolean) {
   const info = shallowRef<UpdateInfo | null>(null)
   const available = shallowRef<AvailableUpdate | null>(null)
   const autoCheck = ref(desktop && readPreference(autoCheckKey) !== 'false')
+  const autoDownload = ref(desktop && readPreference(autoDownloadKey) === 'true')
   const schedulingAutoCheck = ref(false)
   const checked = ref(false)
   const pending = ref<'info' | 'check' | 'install' | 'downloads' | null>(null)
+  const installing = ref(false)
   const installProgress = shallowRef<UpdateProgressEvent | null>(null)
   const downloadSpeed = useDownloadSpeed()
   const downloadPercent = computed(() => {
@@ -52,24 +56,40 @@ export function useAppUpdate(desktop: boolean) {
   const canCheck = computed(
     () => desktop && info.value !== null && info.value.mode !== 'unavailable',
   )
-  const canInstall = computed(() => info.value?.mode === 'installed' && available.value !== null)
+  const canAutoDownload = computed(() => info.value?.mode === 'installed')
+  const canInstall = computed(() => canAutoDownload.value && available.value !== null)
+  const ready = computed(() => available.value?.ready === true)
 
   let started = false
   let checkRevision = 0
+  let downloadAttemptRevision = 0
 
   function acceptCheck(result: UpdateCheckResult) {
     if (result.revision <= checkRevision) return
     checkRevision = result.revision
+    if (available.value?.version !== result.available?.version) actionError.value = ''
     available.value = result.available
     checked.value = true
     checkError.value = ''
+  }
+
+  function maybeDownloadUpdate() {
+    if (autoDownload.value && checkRevision > downloadAttemptRevision) {
+      void transfer('download')
+    }
   }
 
   async function configureSchedule(enabled: boolean) {
     schedulingAutoCheck.value = true
     preferenceWarning.value = ''
     try {
-      const updates = enabled ? new Channel<UpdateCheckResult>(acceptCheck) : null
+      const updates = enabled
+        ? new Channel<UpdateCheckResult>((result) => {
+            if (!autoCheck.value) return
+            acceptCheck(result)
+            maybeDownloadUpdate()
+          })
+        : null
       await invoke('update_schedule', { updates })
       return true
     } catch (failure) {
@@ -100,6 +120,7 @@ export function useAppUpdate(desktop: boolean) {
       )
     } finally {
       pending.value = null
+      maybeDownloadUpdate()
     }
   }
 
@@ -122,37 +143,71 @@ export function useAppUpdate(desktop: boolean) {
       : '无法保存自动检查设置，本次运行仍会保留你的选择。'
   }
 
-  async function perform(action: 'install' | 'downloads') {
-    if (!desktop || pending.value || (action === 'install' && !canInstall.value)) return
-    pending.value = action
+  function setAutoDownload(enabled: boolean) {
+    if (!canAutoDownload.value || enabled === autoDownload.value) return
+    autoDownload.value = enabled
+    preferenceWarning.value = writePreference(autoDownloadKey, String(enabled))
+      ? ''
+      : '无法保存自动下载设置，本次运行仍会保留你的选择。'
+    if (enabled) {
+      if (pending.value !== 'install') downloadAttemptRevision = 0
+      maybeDownloadUpdate()
+    }
+  }
+
+  async function transfer(action: 'download' | 'install') {
+    const offer = available.value
+    const wantsInstall = action === 'install'
+    if (!canAutoDownload.value || pending.value || !offer || offer.ready !== wantsInstall) return
+    if (!wantsInstall) downloadAttemptRevision = checkRevision
+    pending.value = 'install'
+    installing.value = wantsInstall
     checkError.value = ''
     actionError.value = ''
     let settled = false
     try {
-      if (action === 'install') {
-        const progress = new Channel<UpdateProgressEvent>((event) => {
-          if (settled) return
-          installProgress.value = event
-          if (event.phase === 'downloading') {
-            downloadSpeed.record(event.downloadedBytes)
-          } else {
-            downloadSpeed.reset()
-          }
-        })
-        await invoke('update_install', { progress })
+      const progress = new Channel<UpdateProgressEvent>((event) => {
+        if (settled) return
+        installProgress.value = event
+        if (event.phase === 'downloading') {
+          downloadSpeed.record(event.downloadedBytes)
+        } else {
+          downloadSpeed.reset()
+        }
+      })
+      const args = { version: offer.version, progress }
+      if (wantsInstall) {
+        await invoke('update_install', args)
       } else {
-        await invoke('update_download_page')
+        acceptCheck(await invoke<UpdateCheckResult>('update_download', args))
       }
     } catch (failure) {
       actionError.value = toolboxError(
         failure,
-        action === 'install' ? '无法安装更新，请重试。' : '无法打开官方下载页面。',
+        wantsInstall ? '无法安装更新，请重试。' : '无法下载更新，请检查网络后重试。',
       )
     } finally {
       settled = true
       downloadSpeed.reset()
       installProgress.value = null
+      installing.value = false
       pending.value = null
+      maybeDownloadUpdate()
+    }
+  }
+
+  async function openDownloads() {
+    if (!desktop || pending.value) return
+    pending.value = 'downloads'
+    checkError.value = ''
+    actionError.value = ''
+    try {
+      await invoke('update_download_page')
+    } catch (failure) {
+      actionError.value = toolboxError(failure, '无法打开官方下载页面。')
+    } finally {
+      pending.value = null
+      maybeDownloadUpdate()
     }
   }
 
@@ -160,20 +215,26 @@ export function useAppUpdate(desktop: boolean) {
     info,
     available,
     autoCheck,
+    autoDownload,
     schedulingAutoCheck,
     checked,
     pending,
+    installing,
     installProgress,
     downloadBytesPerSecond: downloadSpeed.bytesPerSecond,
     downloadPercent,
     error,
     preferenceWarning,
     canCheck,
+    canAutoDownload,
     canInstall,
+    ready,
     start,
     setAutoCheck,
+    setAutoDownload,
     checkNow: () => checkForUpdate(false),
-    install: () => perform('install'),
-    openDownloads: () => perform('downloads'),
+    download: () => transfer('download'),
+    install: () => transfer('install'),
+    openDownloads,
   }
 }
