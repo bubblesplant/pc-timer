@@ -1,9 +1,10 @@
 <script setup vapor lang="ts">
+import type { UpdateController } from '../update/useAppUpdate'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import AppUpdateShortcut from '../update/AppUpdateShortcut.vue'
 
-defineProps<{ updateLabel: string; updateTitle: string; opensUpdateDialog: boolean }>()
-const emit = defineEmits<{ showUpdate: [] }>()
+defineProps<{ updater: UpdateController }>()
 
 const appWindow = getCurrentWindow()
 const maximized = ref(false)
@@ -38,19 +39,7 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
   <div class="toolbox-titlebar">
     <div class="titlebar-drag" data-tauri-drag-region aria-hidden="true"></div>
     <div class="titlebar-controls" role="group" aria-label="窗口操作">
-      <button
-        type="button"
-        class="titlebar-update"
-        :class="{ 'has-update': opensUpdateDialog }"
-        :aria-haspopup="opensUpdateDialog ? 'dialog' : undefined"
-        :title="updateTitle"
-        @click="emit('showUpdate')"
-      >
-        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M7 10l5-5 5 5m-5-5v11m-6 3h12" />
-        </svg>
-        {{ updateLabel }}
-      </button>
+      <AppUpdateShortcut :controller="updater" />
       <button
         type="button"
         class="titlebar-control"
@@ -110,9 +99,9 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
   align-items: center;
 }
 
-.titlebar-control,
-.titlebar-update {
+.titlebar-control {
   display: inline-flex;
+  width: 40px;
   min-height: 30px;
   align-items: center;
   justify-content: center;
@@ -123,34 +112,12 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
   color: var(--ink);
 }
 
-.titlebar-control {
-  width: 40px;
-}
-
-.titlebar-control svg,
-.titlebar-update svg {
+.titlebar-control svg {
   width: 16px;
   height: 16px;
 }
 
-.titlebar-update {
-  gap: 5px;
-  margin-inline-end: 7px;
-  padding-inline: 9px;
-  color: var(--primary-ink);
-  font-size: 12px;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.titlebar-update.has-update {
-  border-color: #e6cde9;
-  background: #f6e7f7;
-}
-
-.titlebar-control:hover,
-.titlebar-update:hover {
+.titlebar-control:hover {
   background: var(--bookmark);
 }
 

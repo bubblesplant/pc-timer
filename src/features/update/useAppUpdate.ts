@@ -223,6 +223,7 @@ export function useAppUpdate(desktop: boolean) {
     installProgress,
     downloadBytesPerSecond: downloadSpeed.bytesPerSecond,
     downloadPercent,
+    actionError,
     error,
     preferenceWarning,
     canCheck,

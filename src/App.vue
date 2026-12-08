@@ -21,7 +21,6 @@ import ToolboxTitlebar from './features/toolbox/ToolboxTitlebar.vue'
 import TranslationSettings from './features/translate/TranslationSettings.vue'
 import TranslationWorkspace from './features/translate/TranslationWorkspace.vue'
 import { useTranslation } from './features/translate/useTranslation'
-import AppUpdateDialog from './features/update/AppUpdateDialog.vue'
 import AppUpdateSettings from './features/update/AppUpdateSettings.vue'
 import { useAppUpdate } from './features/update/useAppUpdate'
 
@@ -36,29 +35,6 @@ const { running, stopping, canStop, stop } = clicker
 const capture = useCaptureWorkspace(desktop)
 const translation = useTranslation(desktop)
 const updater = useAppUpdate(desktop)
-const updateDialog = useTemplateRef('update-dialog')
-const {
-  available: availableUpdate,
-  pending: pendingUpdate,
-  ready: updateReady,
-  installing: installingUpdate,
-  installProgress,
-  downloadPercent,
-} = updater
-const updateBusy = computed(() => pendingUpdate.value === 'install')
-const opensUpdateDialog = computed(() => updateBusy.value || availableUpdate.value !== null)
-const updateShortcutLabel = computed(() => {
-  if (!updateBusy.value) return updateReady.value ? '重启更新' : '更新'
-  if (installProgress.value?.phase === 'verifying') return '校验中…'
-  if (installingUpdate.value) return '安装中…'
-  return downloadPercent.value === undefined ? '下载中…' : `下载 ${downloadPercent.value}%`
-})
-const updateShortcutTitle = computed(() => {
-  if (updateBusy.value) return '查看更新进度'
-  if (updateReady.value) return '更新已下载，查看重启选项'
-  if (availableUpdate.value) return `查看 v${availableUpdate.value.version} 更新`
-  return '打开应用更新设置'
-})
 
 const pageNames: Record<ToolboxPage, string> = {
   clock: '时区时钟',
@@ -122,22 +98,6 @@ function openTimeZoneDialog(target: 'home' | 'system') {
   }
 }
 
-function openUpdateDialog() {
-  updateDialog.value?.open()
-}
-
-async function openUpdateShortcut() {
-  if (opensUpdateDialog.value) {
-    openUpdateDialog()
-    return
-  }
-  page.value = 'settings'
-  await nextTick()
-  const heading = document.getElementById('app-update-heading')
-  heading?.scrollIntoView({ block: 'start' })
-  heading?.focus({ preventScroll: true })
-}
-
 function translateSelection(text: string) {
   translation.setSourceText(text)
   page.value = 'translate'
@@ -198,13 +158,7 @@ onUnmounted(() => {
   />
 
   <div v-else class="toolbox-shell" :class="{ 'has-titlebar': desktop }">
-    <ToolboxTitlebar
-      v-if="desktop"
-      :update-label="updateShortcutLabel"
-      :update-title="updateShortcutTitle"
-      :opens-update-dialog="opensUpdateDialog"
-      @show-update="openUpdateShortcut"
-    />
+    <ToolboxTitlebar v-if="desktop" :updater="updater" />
     <ToolboxSidebar :page="page" :running="running" @change="page = $event" />
     <main class="toolbox-content">
       <header class="toolbox-page-heading">
@@ -304,16 +258,11 @@ onUnmounted(() => {
         @settings="openTranslationSettings"
       />
       <template v-else>
-        <AppUpdateSettings
-          :desktop="desktop"
-          :controller="updater"
-          @show-update="openUpdateDialog"
-        />
+        <AppUpdateSettings :desktop="desktop" :controller="updater" />
         <TranslationSettings :controller="translation" />
         <ShortcutSettings :desktop="desktop" :clicker-running="running" />
       </template>
     </main>
-    <AppUpdateDialog v-if="opensUpdateDialog" ref="update-dialog" :controller="updater" />
   </div>
 </template>
 

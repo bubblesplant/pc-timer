@@ -3,6 +3,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import { readPreference, writePreference } from '../../lib/preferences'
 import { useAppUpdate } from './useAppUpdate'
+import { useUpdateShortcut } from './useUpdateShortcut'
 
 vi.mock('@tauri-apps/api/core', () => ({
   Channel: class<Payload> {
@@ -90,18 +91,22 @@ it('downloads on startup when opted in without installing the verified package',
   const complete = deferred<ReturnType<typeof checkResult>>()
   mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(complete.result)
   const update = useAppUpdate(true)
+  const shortcut = useUpdateShortcut(update)
   await update.start()
 
   expect(update.autoDownload.value).toBe(true)
   const progress = sentProgress()
   expect(update.pending.value).toBe('install')
   expect(update.installing.value).toBe(false)
+  expect(shortcut.state.value).toBe('downloading')
   complete.finish(checkResult(3, { ...release, ready: true }))
   await complete.result
+  expect(shortcut.state.value).toBe('restart')
 
   scheduledUpdates().onmessage(checkResult(2))
   scheduledUpdates().onmessage(checkResult(4, { ...release, ready: true }))
   expect(update.ready.value).toBe(true)
+  expect(shortcut.state.value).toBe('restart')
   expect(update.pending.value).toBeNull()
   expect(request.mock.calls).toEqual([
     ['update_info'],
@@ -239,7 +244,10 @@ it('only applies the newest result across scheduled and manual checks', async ()
   const manual = deferred<ReturnType<typeof checkResult>>()
   mockStartup().mockResolvedValueOnce(checkResult(1, null)).mockReturnValueOnce(manual.result)
   const update = useAppUpdate(true)
+  const shortcut = useUpdateShortcut(update)
   await update.start()
+  expect(shortcut.state.value).toBeNull()
+  await shortcut.activate()
   const updates = scheduledUpdates()
   const checking = update.checkNow()
 
@@ -249,12 +257,14 @@ it('only applies the newest result across scheduled and manual checks', async ()
   updates.onmessage(checkResult(2, null))
   expect(update.checked.value).toBe(true)
   expect(update.available.value).toEqual(release)
+  expect(shortcut.state.value).toBe('download')
 
   request.mockResolvedValueOnce(checkResult(4, null))
   await update.checkNow()
   updates.onmessage(checkResult(3))
   expect(update.checked.value).toBe(true)
   expect(update.available.value).toBeNull()
+  expect(shortcut.state.value).toBeNull()
   expect(request.mock.calls.map(([command]) => command)).toEqual([
     'update_info',
     'update_schedule',
@@ -268,14 +278,16 @@ it('lets portable builds check and open downloads but never fetch or install in-
   readStoredPreference.mockImplementation((key) => (key === autoDownloadKey ? 'true' : null))
   mockStartup('portable').mockResolvedValueOnce(checkResult(1))
   const update = useAppUpdate(true)
+  const shortcut = useUpdateShortcut(update)
   await update.start()
 
   expect(update.available.value).toEqual(release)
   expect(update.canAutoDownload.value).toBe(false)
   expect(update.canInstall.value).toBe(false)
+  expect(shortcut.state.value).toBe('portable')
   await update.download()
   await update.install()
-  await update.openDownloads()
+  await shortcut.activate()
   expect(request.mock.calls).toEqual([
     ['update_info'],
     ['update_schedule', { updates: scheduledUpdates() }],
@@ -299,7 +311,7 @@ it('lets a failed startup check be retried manually', async () => {
   expect(update.available.value).toEqual(release)
 })
 
-it('tracks real progress and the separate verification and installation stages', async () => {
+it('starts downloading on the first shortcut click and only installs after an explicit restart click', async () => {
   const downloading = deferred<ReturnType<typeof checkResult>>()
   const installing = deferred()
   mockStartup()
@@ -307,12 +319,17 @@ it('tracks real progress and the separate verification and installation stages',
     .mockReturnValueOnce(downloading.result)
     .mockReturnValueOnce(installing.result)
   const update = useAppUpdate(true)
+  const shortcut = useUpdateShortcut(update)
   await update.start()
 
   await update.install()
   expect(request.mock.lastCall).toEqual(['update_check'])
-  const operation = update.download()
+  expect(shortcut.state.value).toBe('download')
+  const initialCallCount = request.mock.calls.length
+  const operation = shortcut.activate()
   const progress = sentProgress()
+  const downloadCallCount = initialCallCount + 1
+  expect(shortcut.state.value).toBe('downloading')
   expect(update.installProgress.value).toBeNull()
   expect(update.downloadPercent.value).toBeUndefined()
 
@@ -327,25 +344,35 @@ it('tracks real progress and the separate verification and installation stages',
   expect(update.downloadPercent.value).toBe(99)
   progress.onmessage({ phase: 'downloading', downloadedBytes: 1000, totalBytes: 1000 })
   expect(update.downloadPercent.value).toBe(100)
+  expect(shortcut.state.value).toBe('downloading')
+  const whileDownloading = shortcut.activate()
 
   progress.onmessage({ phase: 'verifying' })
+  expect(shortcut.state.value).toBe('verifying')
   expect(update.installProgress.value).toEqual({ phase: 'verifying' })
   expect(update.downloadPercent.value).toBeUndefined()
+  const whileVerifying = shortcut.activate()
+  expect(request.mock.calls).toHaveLength(downloadCallCount)
   downloading.finish(checkResult(2, { ...release, ready: true }))
-  await operation
+  await Promise.all([operation, whileDownloading, whileVerifying])
+  expect(shortcut.state.value).toBe('restart')
+  expect(request.mock.calls).toHaveLength(downloadCallCount)
   expect(update.ready.value).toBe(true)
   expect(update.installProgress.value).toBeNull()
   expect(update.pending.value).toBeNull()
 
-  const restart = update.install()
+  const restart = shortcut.activate()
   const installEvents = sentProgress('update_install')
+  expect(shortcut.state.value).toBe('installing')
+  const whileInstalling = shortcut.activate()
+  expect(request.mock.calls).toHaveLength(downloadCallCount + 1)
   installEvents.onmessage({ phase: 'installing' })
   expect(update.installProgress.value).toEqual({ phase: 'installing' })
   expect(update.pending.value).toBe('install')
   expect(update.installing.value).toBe(true)
 
   installing.finish()
-  await restart
+  await Promise.all([restart, whileInstalling])
   installEvents.onmessage({ phase: 'installing' })
   expect(update.installProgress.value).toBeNull()
   expect(update.pending.value).toBeNull()
@@ -385,10 +412,11 @@ it('retains the candidate on failure and ignores old progress when retrying', as
     .mockReturnValueOnce(downloading.result)
     .mockReturnValueOnce(retrying.result)
   const update = useAppUpdate(true)
+  const shortcut = useUpdateShortcut(update)
   await update.start()
   const updates = scheduledUpdates()
 
-  const first = update.download()
+  const first = shortcut.activate()
   const firstProgress = sentProgress()
   firstProgress.onmessage({ phase: 'downloading', downloadedBytes: 256, totalBytes: 1024 })
   expect(update.downloadPercent.value).toBe(25)
@@ -412,11 +440,12 @@ it('retains the candidate on failure and ignores old progress when retrying', as
   expect(update.installProgress.value).toBeNull()
   expect(update.error.value).toBe('网络连接失败。')
   expect(update.canInstall.value).toBe(true)
+  expect(shortcut.state.value).toBe('download')
   updates.onmessage(checkResult(2))
   expect(update.error.value).toBe('网络连接失败。')
   expect(update.available.value).toEqual(release)
 
-  const retry = update.download()
+  const retry = shortcut.activate()
   const retryProgress = sentProgress()
   expect(retryProgress).not.toBe(firstProgress)
   expect(update.error.value).toBe('')
@@ -427,6 +456,7 @@ it('retains the candidate on failure and ignores old progress when retrying', as
   retrying.finish(checkResult(3, { ...release, ready: true }))
   await retry
   expect(update.installProgress.value).toBeNull()
+  expect(shortcut.state.value).toBe('restart')
 })
 
 it('reports actual download speed even without a total and clears it on failure', async () => {

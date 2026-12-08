@@ -3,7 +3,6 @@ import type { UpdateController } from './useAppUpdate'
 import { computed } from 'vue'
 
 const props = defineProps<{ desktop: boolean; controller: UpdateController }>()
-const emit = defineEmits<{ showUpdate: [] }>()
 const {
   info,
   available,
@@ -19,7 +18,6 @@ const {
   preferenceWarning,
   canCheck,
   canAutoDownload,
-  canInstall,
   setAutoCheck,
   setAutoDownload,
   checkNow,
@@ -50,7 +48,7 @@ const status = computed(() => {
 <template>
   <section class="toolbox-paper update-settings" aria-labelledby="app-update-heading">
     <header class="update-heading">
-      <h2 id="app-update-heading" tabindex="-1">应用更新</h2>
+      <h2 id="app-update-heading">应用更新</h2>
       <p v-if="info" class="toolbox-muted update-version">
         当前版本 <strong>v{{ info.version }}</strong>
         <span>{{ modeLabel[info.mode] }}</span>
@@ -77,23 +75,17 @@ const status = computed(() => {
         自动下载更新
       </label>
       <p id="update-auto-download-help" class="toolbox-muted update-preference-help">
-        检查发现新版时自动下载，手动检查也适用。不会自动安装或重启。
+        不勾选时可在右上角手动下载。无论哪种方式，都要点击「重启更新」才会安装。
       </p>
     </div>
     <p v-if="preferenceWarning" class="toolbox-warning" role="status">{{ preferenceWarning }}</p>
     <p v-if="status" class="update-status" role="status">{{ status }}</p>
     <p v-if="error" class="toolbox-warning" role="alert">{{ error }}</p>
+    <details v-if="available" class="update-notes">
+      <summary>v{{ available.version }} 更新说明</summary>
+      <p>{{ available.notes?.trim() || '此版本没有附带更新说明。' }}</p>
+    </details>
     <div v-if="desktop" class="update-actions">
-      <button
-        v-if="available"
-        type="button"
-        class="toolbox-button"
-        :class="{ 'is-primary': canInstall }"
-        aria-haspopup="dialog"
-        @click="emit('showUpdate')"
-      >
-        {{ pending === 'install' ? '查看更新进度' : ready ? '重启更新' : '查看更新' }}
-      </button>
       <button
         v-if="canCheck || !info"
         type="button"
@@ -180,6 +172,26 @@ const status = computed(() => {
 .update-status {
   color: var(--primary-ink);
   font-size: 13px;
+}
+
+.update-notes {
+  color: var(--muted-ink);
+  font-size: 13px;
+}
+
+.update-notes summary {
+  width: fit-content;
+  color: var(--primary-ink);
+  cursor: pointer;
+}
+
+.update-notes p {
+  max-height: 180px;
+  margin-block: 5px 3px;
+  padding-inline-start: 13px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .update-link {
