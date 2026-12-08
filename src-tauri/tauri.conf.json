@@ -19,6 +19,8 @@
         "minWidth": 388,
         "minHeight": 460,
         "transparent": true,
+        "decorations": false,
+        "shadow": false,
         "center": true
       }
     ],

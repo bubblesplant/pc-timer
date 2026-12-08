@@ -22,6 +22,11 @@
   --line: var(--paper-edge);
 }
 
+.toolbox-shell.has-titlebar {
+  height: 100dvh;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
 .toolbox-sidebar {
   position: sticky;
   top: 0;
@@ -38,6 +43,11 @@
     repeating-linear-gradient(130deg, #b489a908 0 1px, transparent 1px 5px),
     linear-gradient(145deg, #fff4ec, #faf0f3);
   box-shadow: 1px 0 3px #976b8915;
+}
+
+.has-titlebar .toolbox-sidebar {
+  position: static;
+  height: auto;
 }
 
 .toolbox-brand {
@@ -129,6 +139,10 @@
   width: min(100%, 1460px);
   min-width: 0;
   padding: clamp(12px, 3vw, 30px);
+}
+
+.has-titlebar .toolbox-content {
+  overflow: auto;
 }
 
 .toolbox-page-heading {

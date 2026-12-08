@@ -1,11 +1,17 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主窗管理时钟、连点、截图、贴图、翻译、快捷键及应用更新。",
+  "description": "主窗管理窗口、时钟、连点、截图、贴图、翻译、快捷键及应用更新。",
   "windows": ["main"],
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
     "allow-get-auto-clicker-state",
     "allow-configure-auto-clicker",
     "allow-set-auto-clicker-running",

@@ -40,7 +40,7 @@ const status = computed(() => {
 <template>
   <section class="toolbox-paper update-settings" aria-labelledby="app-update-heading">
     <header class="update-heading">
-      <h2 id="app-update-heading">应用更新</h2>
+      <h2 id="app-update-heading" tabindex="-1">应用更新</h2>
       <p v-if="info" class="toolbox-muted update-version">
         当前版本 <strong>v{{ info.version }}</strong>
         <span>{{ modeLabel[info.mode] }}</span>
