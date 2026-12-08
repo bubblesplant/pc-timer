@@ -89,6 +89,7 @@ fn main() {
             translation::translate_text,
             app_update::update_info,
             app_update::update_check,
+            app_update::update_schedule,
             app_update::update_install,
             app_update::update_download_page,
         ])
@@ -117,6 +118,7 @@ fn main() {
             }
             WindowEvent::Destroyed => {
                 if label == "main" {
+                    app_update::stop_scheduled_checks(app);
                     shortcuts::stop_recording();
                     capture::recording::window_closed(app, &label);
                     auto_clicker::shutdown(app);

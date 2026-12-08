@@ -40,6 +40,7 @@
     "allow-translate-text",
     "allow-update-info",
     "allow-update-check",
+    "allow-update-schedule",
     "allow-update-install",
     "allow-update-download-page"
   ]

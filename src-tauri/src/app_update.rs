@@ -1,9 +1,14 @@
+mod schedule;
 mod windows;
 
+use std::sync::Mutex as SyncMutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Url, WebviewWindow, async_runtime, ipc::Channel};
+use tauri::{
+    AppHandle, Manager, Url, WebviewWindow, async_runtime,
+    ipc::{Channel, JavaScriptChannelId},
+};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 
@@ -18,8 +23,15 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub(crate) struct AppUpdate {
-    pending: Mutex<Option<Update>>,
+    checked: Mutex<CheckedUpdate>,
+    scheduled: SyncMutex<Option<async_runtime::JoinHandle<()>>>,
     work: RwLock<()>,
+}
+
+#[derive(Default)]
+struct CheckedUpdate {
+    candidate: Option<Update>,
+    revision: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -40,6 +52,12 @@ pub(crate) struct UpdateInfo {
 pub(crate) struct AvailableUpdate {
     version: String,
     notes: Option<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct UpdateCheckResult {
+    revision: u64,
+    available: Option<AvailableUpdate>,
 }
 
 #[derive(Serialize)]
@@ -188,20 +206,12 @@ pub(crate) fn update_info(window: WebviewWindow) -> Result<UpdateInfo, CommandEr
     })
 }
 
-#[tauri::command]
-pub(crate) async fn update_check(
-    window: WebviewWindow,
-) -> Result<Option<AvailableUpdate>, CommandError> {
-    let app = require_main(&window)?;
-    if mode(app) == Mode::Unavailable {
-        return Err(CommandError::unavailable("当前平台不支持在线检查更新。"));
-    }
+async fn check_release(app: &AppHandle) -> Result<UpdateCheckResult, CommandError> {
     let state = app.state::<AppUpdate>();
-    let mut pending = state
-        .pending
+    let mut checked = state
+        .checked
         .try_lock()
         .map_err(|_| CommandError::busy("正在处理更新，请稍候。"))?;
-    *pending = None;
     let updater = app
         .updater_builder()
         .target("windows-x86_64")
@@ -211,23 +221,81 @@ pub(crate) async fn update_check(
         .on_before_exit(|| {})
         .build()
         .map_err(check_error)?;
-    let Some(update) = updater.check().await.map_err(check_error)? else {
-        return Ok(None);
-    };
-    if update.signature.trim().is_empty()
-        || !is_official_installer(&update.version, &update.download_url)
+    let update = updater.check().await.map_err(check_error)?;
+    if let Some(candidate) = &update
+        && (candidate.signature.trim().is_empty()
+            || !is_official_installer(&candidate.version, &candidate.download_url))
     {
         return Err(CommandError::denied("更新清单没有有效的官方安装包。"));
     }
-    let available = AvailableUpdate {
+    let available = update.as_ref().map(|update| AvailableUpdate {
         version: update.version.clone(),
         notes: update
             .body
             .as_ref()
             .map(|body| body.chars().take(5000).collect()),
-    };
-    *pending = Some(update);
-    Ok(Some(available))
+    });
+    checked.candidate = update;
+    checked.revision += 1;
+    Ok(UpdateCheckResult {
+        revision: checked.revision,
+        available,
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn update_check(window: WebviewWindow) -> Result<UpdateCheckResult, CommandError> {
+    let app = require_main(&window)?;
+    if mode(app) == Mode::Unavailable {
+        return Err(CommandError::unavailable("当前平台不支持在线检查更新。"));
+    }
+    check_release(app).await
+}
+
+fn set_check_schedule(
+    app: &AppHandle,
+    updates: Option<Channel<UpdateCheckResult>>,
+) -> Result<(), CommandError> {
+    if updates.is_some() && mode(app) == Mode::Unavailable {
+        return Err(CommandError::unavailable("当前平台不支持自动检查更新。"));
+    }
+    let state = app.state::<AppUpdate>();
+    let mut scheduled = state
+        .scheduled
+        .lock()
+        .map_err(|_| CommandError::io("无法设置自动检查更新。"))?;
+    if let Some(task) = scheduled.take() {
+        task.abort();
+    }
+    if let Some(updates) = updates {
+        let app = app.clone();
+        *scheduled = Some(async_runtime::spawn(schedule::hourly(move || {
+            let app = app.clone();
+            let updates = updates.clone();
+            async move {
+                if let Ok(result) = check_release(&app).await {
+                    let _ = updates.send(result);
+                }
+            }
+        })));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn update_schedule(
+    window: WebviewWindow,
+    updates: Option<JavaScriptChannelId>,
+) -> Result<(), CommandError> {
+    let app = require_main(&window)?;
+    set_check_schedule(
+        app,
+        updates.map(|id| id.channel_on(window.as_ref().clone())),
+    )
+}
+
+pub(crate) fn stop_scheduled_checks(app: &AppHandle) {
+    let _ = set_check_schedule(app, None);
 }
 
 #[tauri::command]
@@ -239,11 +307,12 @@ pub(crate) async fn update_install(
     require_installed(app)?;
     require_idle(app)?;
     let state = app.state::<AppUpdate>();
-    let pending = state
-        .pending
+    let checked = state
+        .checked
         .try_lock()
         .map_err(|_| CommandError::busy("正在处理更新，请稍候。"))?;
-    let mut update = pending
+    let mut update = checked
+        .candidate
         .clone()
         .ok_or_else(|| CommandError::stale("请先检查更新。"))?;
     update.timeout = Some(DOWNLOAD_TIMEOUT);

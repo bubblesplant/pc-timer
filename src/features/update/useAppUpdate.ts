@@ -13,6 +13,11 @@ interface AvailableUpdate {
   notes: string | null
 }
 
+interface UpdateCheckResult {
+  revision: number
+  available: AvailableUpdate | null
+}
+
 export type UpdateProgressEvent =
   | { phase: 'downloading'; downloadedBytes: number; totalBytes: number | null }
   | { phase: 'verifying' }
@@ -26,6 +31,7 @@ export function useAppUpdate(desktop: boolean) {
   const info = shallowRef<UpdateInfo | null>(null)
   const available = shallowRef<AvailableUpdate | null>(null)
   const autoCheck = ref(desktop && readPreference(autoCheckKey) !== 'false')
+  const schedulingAutoCheck = ref(false)
   const checked = ref(false)
   const pending = ref<'info' | 'check' | 'install' | 'downloads' | null>(null)
   const installProgress = shallowRef<UpdateProgressEvent | null>(null)
@@ -37,7 +43,9 @@ export function useAppUpdate(desktop: boolean) {
     if (downloadedBytes === totalBytes) return 100
     return Math.min(99, Math.floor((downloadedBytes / totalBytes) * 100))
   })
-  const error = ref('')
+  const checkError = ref('')
+  const actionError = ref('')
+  const error = computed(() => actionError.value || checkError.value)
   const preferenceWarning = ref('')
   const canCheck = computed(
     () => desktop && info.value !== null && info.value.mode !== 'unavailable',
@@ -45,21 +53,46 @@ export function useAppUpdate(desktop: boolean) {
   const canInstall = computed(() => info.value?.mode === 'installed' && available.value !== null)
 
   let started = false
+  let checkRevision = 0
+
+  function acceptCheck(result: UpdateCheckResult) {
+    if (result.revision <= checkRevision) return
+    checkRevision = result.revision
+    available.value = result.available
+    checked.value = true
+    checkError.value = ''
+  }
+
+  async function configureSchedule(enabled: boolean) {
+    schedulingAutoCheck.value = true
+    preferenceWarning.value = ''
+    try {
+      const updates = enabled ? new Channel<UpdateCheckResult>(acceptCheck) : null
+      await invoke('update_schedule', { updates })
+      return true
+    } catch (failure) {
+      preferenceWarning.value = toolboxError(failure, '无法设置自动检查更新，请重试。')
+      return false
+    } finally {
+      schedulingAutoCheck.value = false
+    }
+  }
 
   async function checkForUpdate(startup: boolean) {
     if (!desktop || pending.value || info.value?.mode === 'unavailable') return
     pending.value = info.value ? 'check' : 'info'
-    error.value = ''
+    checkError.value = ''
+    actionError.value = ''
     try {
+      const firstRead = !info.value
       info.value ??= await invoke<UpdateInfo>('update_info')
-      if (info.value.mode === 'unavailable' || (startup && !autoCheck.value)) return
+      if (info.value.mode === 'unavailable') return
+      if (firstRead) await configureSchedule(autoCheck.value)
+      if (startup && !autoCheck.value) return
       pending.value = 'check'
-      checked.value = false
-      available.value = null
-      available.value = await invoke<AvailableUpdate | null>('update_check')
-      checked.value = true
+      acceptCheck(await invoke<UpdateCheckResult>('update_check'))
     } catch (failure) {
-      error.value = toolboxError(
+      checkError.value = toolboxError(
         failure,
         pending.value === 'info' ? '无法读取应用版本。' : '无法检查更新，请检查网络后重试。',
       )
@@ -74,9 +107,14 @@ export function useAppUpdate(desktop: boolean) {
     return checkForUpdate(true)
   }
 
-  function setAutoCheck(enabled: boolean) {
-    if (!canCheck.value) return
+  async function setAutoCheck(enabled: boolean) {
+    if (!canCheck.value || schedulingAutoCheck.value || enabled === autoCheck.value) return
+    const previous = autoCheck.value
     autoCheck.value = enabled
+    if (!(await configureSchedule(enabled))) {
+      autoCheck.value = previous
+      return
+    }
     preferenceWarning.value = writePreference(autoCheckKey, String(enabled))
       ? ''
       : '无法保存自动检查设置，本次运行仍会保留你的选择。'
@@ -85,7 +123,8 @@ export function useAppUpdate(desktop: boolean) {
   async function perform(action: 'install' | 'downloads') {
     if (!desktop || pending.value || (action === 'install' && !canInstall.value)) return
     pending.value = action
-    error.value = ''
+    checkError.value = ''
+    actionError.value = ''
     let settled = false
     try {
       if (action === 'install') {
@@ -97,7 +136,7 @@ export function useAppUpdate(desktop: boolean) {
         await invoke('update_download_page')
       }
     } catch (failure) {
-      error.value = toolboxError(
+      actionError.value = toolboxError(
         failure,
         action === 'install' ? '无法安装更新，请重试。' : '无法打开官方下载页面。',
       )
@@ -112,6 +151,7 @@ export function useAppUpdate(desktop: boolean) {
     info,
     available,
     autoCheck,
+    schedulingAutoCheck,
     checked,
     pending,
     installProgress,

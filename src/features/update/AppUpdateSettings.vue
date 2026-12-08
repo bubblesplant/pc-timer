@@ -7,6 +7,7 @@ const {
   info,
   available,
   autoCheck,
+  schedulingAutoCheck,
   checked,
   pending,
   installProgress,
@@ -88,9 +89,10 @@ const downloadSize = computed(() => {
       <input
         type="checkbox"
         :checked="autoCheck"
+        :disabled="schedulingAutoCheck"
         @change="setAutoCheck(($event.currentTarget as HTMLInputElement).checked)"
       />
-      启动时自动检查更新
+      自动检查更新（启动时及每小时）
     </label>
     <p v-if="preferenceWarning" class="toolbox-warning" role="status">{{ preferenceWarning }}</p>
     <p v-if="status" class="update-status" role="status">{{ status }}</p>

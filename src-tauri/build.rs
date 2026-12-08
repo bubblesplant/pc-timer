@@ -53,6 +53,7 @@ fn main() {
         "translate_text",
         "update_info",
         "update_check",
+        "update_schedule",
         "update_install",
         "update_download_page",
     ]);

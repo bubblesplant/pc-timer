@@ -22,14 +22,30 @@ const writeStoredPreference = vi.mocked(writePreference)
 const release = { version: '0.3.11', notes: '修复录屏预览。' }
 const preferenceKey = 'pc-timer:auto-check-updates'
 
-function deferredInstall() {
-  let finish!: () => void
+function deferred<Result = void>() {
+  let finish!: (value: Result) => void
   let fail!: (error: unknown) => void
-  const result = new Promise<void>((resolve, reject) => {
+  const result = new Promise<Result>((resolve, reject) => {
     finish = resolve
     fail = reject
   })
   return { result, finish, fail }
+}
+
+function mockStartup(mode: 'installed' | 'portable' = 'installed') {
+  return request.mockResolvedValueOnce({ version: '0.3.10', mode }).mockResolvedValueOnce(undefined)
+}
+
+function checkResult(revision: number, available: typeof release | null = release) {
+  return { revision, available }
+}
+
+function scheduledUpdates() {
+  const [, args] =
+    request.mock.calls.filter(([command]) => command === 'update_schedule').at(-1) ?? []
+  const { updates } = args as { updates: Channel<ReturnType<typeof checkResult>> }
+  expect(updates).toBeInstanceOf(Channel)
+  return updates
 }
 
 function sentProgress() {
@@ -47,9 +63,7 @@ beforeEach(() => {
 })
 
 it('checks once on startup without installing or opening the browser', async () => {
-  request
-    .mockResolvedValueOnce({ version: '0.3.10', mode: 'installed' })
-    .mockResolvedValueOnce(release)
+  mockStartup().mockResolvedValueOnce(checkResult(1))
   const update = useAppUpdate(true)
 
   expect(update.autoCheck.value).toBe(true)
@@ -59,38 +73,115 @@ it('checks once on startup without installing or opening the browser', async () 
 
   expect(update.available.value).toEqual(release)
   expect(update.canInstall.value).toBe(true)
-  expect(request.mock.calls).toEqual([['update_info'], ['update_check']])
+  expect(request.mock.calls).toEqual([
+    ['update_info'],
+    ['update_schedule', { updates: scheduledUpdates() }],
+    ['update_check'],
+  ])
 })
 
 it('retains manual checks when automatic checks are disabled', async () => {
   readStoredPreference.mockReturnValue('false')
-  request
-    .mockResolvedValueOnce({ version: '0.3.10', mode: 'installed' })
-    .mockResolvedValueOnce(null)
+  mockStartup().mockResolvedValueOnce(checkResult(1, null))
   const update = useAppUpdate(true)
   await update.start()
 
   expect(update.autoCheck.value).toBe(false)
   expect(update.canCheck.value).toBe(true)
   expect(update.checked.value).toBe(false)
-  expect(request.mock.calls).toEqual([['update_info']])
+  expect(request.mock.calls).toEqual([['update_info'], ['update_schedule', { updates: null }]])
   await update.checkNow()
   expect(update.checked.value).toBe(true)
   expect(update.available.value).toBeNull()
+  expect(request.mock.calls).toEqual([
+    ['update_info'],
+    ['update_schedule', { updates: null }],
+    ['update_check'],
+  ])
+})
 
-  update.setAutoCheck(true)
-  update.setAutoCheck(false)
+it('starts and stops the schedule before persisting each change', async () => {
+  readStoredPreference.mockReturnValue('false')
+  mockStartup()
+  const update = useAppUpdate(true)
+  await update.start()
+
+  const enabling = deferred()
+  request.mockReturnValueOnce(enabling.result)
+  const enabled = update.setAutoCheck(true)
+  const updates = scheduledUpdates()
+  expect(writeStoredPreference).not.toHaveBeenCalled()
+  enabling.finish()
+  await enabled
+  expect(update.autoCheck.value).toBe(true)
+
+  const disabling = deferred()
+  request.mockReturnValueOnce(disabling.result)
+  const disabled = update.setAutoCheck(false)
+  expect(writeStoredPreference).toHaveBeenCalledTimes(1)
+  disabling.finish()
+  await disabled
+  expect(update.autoCheck.value).toBe(false)
+
   expect(writeStoredPreference.mock.calls).toEqual([
     [preferenceKey, 'true'],
     [preferenceKey, 'false'],
   ])
-  expect(request.mock.calls).toEqual([['update_info'], ['update_check']])
+  expect(request.mock.calls).toEqual([
+    ['update_info'],
+    ['update_schedule', { updates: null }],
+    ['update_schedule', { updates }],
+    ['update_schedule', { updates: null }],
+  ])
+})
+
+it('does not save a preference if applying the schedule fails', async () => {
+  readStoredPreference.mockReturnValue('false')
+  mockStartup()
+  const update = useAppUpdate(true)
+  await update.start()
+
+  request.mockRejectedValueOnce({ message: '无法启动自动检查。' })
+  await update.setAutoCheck(true)
+  expect(scheduledUpdates()).toBeInstanceOf(Channel)
+  expect(writeStoredPreference).not.toHaveBeenCalled()
+
+  request.mockResolvedValueOnce(checkResult(1))
+  await update.checkNow()
+  expect(update.available.value).toEqual(release)
+})
+
+it('only applies the newest result across scheduled and manual checks', async () => {
+  const manual = deferred<ReturnType<typeof checkResult>>()
+  mockStartup().mockResolvedValueOnce(checkResult(1, null)).mockReturnValueOnce(manual.result)
+  const update = useAppUpdate(true)
+  await update.start()
+  const updates = scheduledUpdates()
+  const checking = update.checkNow()
+
+  updates.onmessage(checkResult(3))
+  manual.finish(checkResult(2, null))
+  await checking
+  updates.onmessage(checkResult(2, null))
+  expect(update.checked.value).toBe(true)
+  expect(update.available.value).toEqual(release)
+
+  request.mockResolvedValueOnce(checkResult(4, null))
+  await update.checkNow()
+  updates.onmessage(checkResult(3))
+  expect(update.checked.value).toBe(true)
+  expect(update.available.value).toBeNull()
+  expect(request.mock.calls.map(([command]) => command)).toEqual([
+    'update_info',
+    'update_schedule',
+    'update_check',
+    'update_check',
+    'update_check',
+  ])
 })
 
 it('allows a portable build to check and open downloads but never install', async () => {
-  request
-    .mockResolvedValueOnce({ version: '0.3.10', mode: 'portable' })
-    .mockResolvedValueOnce(release)
+  mockStartup('portable').mockResolvedValueOnce(checkResult(1))
   const update = useAppUpdate(true)
   await update.start()
 
@@ -98,20 +189,23 @@ it('allows a portable build to check and open downloads but never install', asyn
   expect(update.canInstall.value).toBe(false)
   await update.install()
   await update.openDownloads()
-  expect(request.mock.calls).toEqual([['update_info'], ['update_check'], ['update_download_page']])
+  expect(request.mock.calls).toEqual([
+    ['update_info'],
+    ['update_schedule', { updates: scheduledUpdates() }],
+    ['update_check'],
+    ['update_download_page'],
+  ])
 })
 
-it('lets a failed background check be retried manually', async () => {
-  request
-    .mockResolvedValueOnce({ version: '0.3.10', mode: 'installed' })
+it('lets a failed startup check be retried manually', async () => {
+  mockStartup()
     .mockRejectedValueOnce({ message: '网络连接失败。' })
-    .mockResolvedValueOnce(release)
+    .mockResolvedValueOnce(checkResult(1))
   const update = useAppUpdate(true)
   await update.start()
 
   expect(update.pending.value).toBeNull()
   expect(update.checked.value).toBe(false)
-  expect(update.error.value).toBe('网络连接失败。')
   expect(update.available.value).toBeNull()
   await update.checkNow()
   expect(update.error.value).toBe('')
@@ -119,11 +213,8 @@ it('lets a failed background check be retried manually', async () => {
 })
 
 it('tracks real progress and the separate verification and installation stages', async () => {
-  const installing = deferredInstall()
-  request
-    .mockResolvedValueOnce({ version: '0.3.10', mode: 'installed' })
-    .mockResolvedValueOnce(release)
-    .mockReturnValueOnce(installing.result)
+  const installing = deferred()
+  mockStartup().mockResolvedValueOnce(checkResult(1)).mockReturnValueOnce(installing.result)
   const update = useAppUpdate(true)
   await update.start()
 
@@ -159,15 +250,15 @@ it('tracks real progress and the separate verification and installation stages',
 })
 
 it('retains the candidate on failure and ignores old progress when retrying', async () => {
-  const installing = deferredInstall()
-  const retrying = deferredInstall()
-  request
-    .mockResolvedValueOnce({ version: '0.3.10', mode: 'installed' })
-    .mockResolvedValueOnce(release)
+  const installing = deferred()
+  const retrying = deferred()
+  mockStartup()
+    .mockResolvedValueOnce(checkResult(1))
     .mockReturnValueOnce(installing.result)
     .mockReturnValueOnce(retrying.result)
   const update = useAppUpdate(true)
   await update.start()
+  const updates = scheduledUpdates()
 
   const first = update.install()
   const firstProgress = sentProgress()
@@ -177,6 +268,7 @@ it('retains the candidate on failure and ignores old progress when retrying', as
   await Promise.all([update.install(), update.openDownloads(), update.checkNow()])
   expect(request.mock.calls).toEqual([
     ['update_info'],
+    ['update_schedule', { updates }],
     ['update_check'],
     ['update_install', { progress: firstProgress }],
   ])
@@ -187,6 +279,9 @@ it('retains the candidate on failure and ignores old progress when retrying', as
   expect(update.installProgress.value).toBeNull()
   expect(update.error.value).toBe('请先保存录屏。')
   expect(update.canInstall.value).toBe(true)
+  updates.onmessage(checkResult(2))
+  expect(update.error.value).toBe('请先保存录屏。')
+  expect(update.available.value).toEqual(release)
 
   const retry = update.install()
   const retryProgress = sentProgress()
@@ -204,6 +299,7 @@ it('retains the candidate on failure and ignores old progress when retrying', as
 it('does not contact the updater for the browser preview or when updates are unavailable', async () => {
   const browser = useAppUpdate(false)
   await browser.start()
+  await browser.setAutoCheck(true)
   await browser.checkNow()
   await browser.openDownloads()
   expect(request).not.toHaveBeenCalled()
@@ -211,6 +307,7 @@ it('does not contact the updater for the browser preview or when updates are una
   request.mockResolvedValueOnce({ version: '0.3.10', mode: 'unavailable' })
   const desktop = useAppUpdate(true)
   await desktop.start()
+  await desktop.setAutoCheck(false)
   await desktop.checkNow()
   expect(desktop.canCheck.value).toBe(false)
   expect(desktop.canInstall.value).toBe(false)
@@ -220,11 +317,11 @@ it('does not contact the updater for the browser preview or when updates are una
 it('reports when the automatic check preference could not be saved', async () => {
   readStoredPreference.mockReturnValue('false')
   writeStoredPreference.mockReturnValue(false)
-  request.mockResolvedValueOnce({ version: '0.3.10', mode: 'installed' })
+  mockStartup()
   const update = useAppUpdate(true)
   await update.start()
 
-  update.setAutoCheck(true)
+  await update.setAutoCheck(true)
   expect(update.autoCheck.value).toBe(true)
   expect(update.preferenceWarning.value).toContain('无法保存')
 })
