@@ -3,7 +3,9 @@ import type { ToolboxPage } from './features/toolbox/toolboxApi'
 import { isTauri } from '@tauri-apps/api/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import AutoClickerPanel from './features/auto-clicker/AutoClickerPanel.vue'
+import MouseMacroPanel from './features/auto-clicker/MouseMacroPanel.vue'
 import { useAutoClicker } from './features/auto-clicker/useAutoClicker'
+import { useMouseMacro } from './features/auto-clicker/useMouseMacro'
 import CaptureWorkspace from './features/capture/CaptureWorkspace.vue'
 import { useCaptureWorkspace } from './features/capture/useCaptureWorkspace'
 import HomeClockCard from './features/clocks/HomeClockCard.vue'
@@ -31,7 +33,9 @@ const timeZoneDialog = useTemplateRef('time-zone-dialog')
 const taskbarClock = useTemplateRef('taskbar-clock')
 const taskbarControls = useTemplateRef('taskbar-controls')
 const clicker = useAutoClicker(desktop)
-const { running, stopping, canStop, stop } = clicker
+const { running, stopping, pending: clickerPending, canStop, stop } = clicker
+const mouseMacro = useMouseMacro(desktop)
+const { active: mouseMacroActive, canStop: canStopMouseMacro, stop: stopMouseMacro } = mouseMacro
 const capture = useCaptureWorkspace(desktop)
 const translation = useTranslation(desktop)
 const updater = useAppUpdate(desktop)
@@ -158,12 +162,32 @@ onUnmounted(() => {
   />
 
   <div v-else class="toolbox-shell" :class="{ 'is-desktop': desktop }">
-    <ToolboxSidebar :page="page" :running="running" @change="page = $event" />
+    <ToolboxSidebar
+      :page="page"
+      :running="running"
+      :mouse-macro-active="mouseMacroActive"
+      @change="page = $event"
+    />
     <main class="toolbox-workspace">
       <ToolboxTitlebar :title="pageNames[page]" :desktop="desktop" :updater="updater" />
-      <div v-if="running && page !== 'clicker'" class="toolbox-page-actions">
-        <button type="button" class="toolbox-button" :disabled="!canStop" @click="stop">
+      <div v-if="(running || mouseMacroActive) && page !== 'clicker'" class="toolbox-page-actions">
+        <button
+          v-if="running"
+          type="button"
+          class="toolbox-button"
+          :disabled="!canStop"
+          @click="stop"
+        >
           {{ stopping ? '停止中…' : '停止连点' }}
+        </button>
+        <button
+          v-else
+          type="button"
+          class="toolbox-button"
+          :disabled="!canStopMouseMacro"
+          @click="stopMouseMacro"
+        >
+          停止鼠标录制或播放
         </button>
       </div>
 
@@ -230,7 +254,13 @@ onUnmounted(() => {
           <AutoClickerPanel
             :desktop="desktop"
             :controller="clicker"
+            :mouse-macro-active="mouseMacroActive"
             @shortcuts="page = 'settings'"
+          />
+          <MouseMacroPanel
+            :desktop="desktop"
+            :controller="mouseMacro"
+            :clicker-running="running || clickerPending === 'start'"
           />
         </div>
         <CaptureWorkspace

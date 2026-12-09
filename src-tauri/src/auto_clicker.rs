@@ -16,6 +16,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use crate::{
+    mouse_macro,
     shortcuts::{self, ActionId, Chord},
     toolbox_error::CommandError,
 };
@@ -102,6 +103,9 @@ pub(crate) fn hotkey(
     state: ShortcutState,
 ) -> Option<AutoClickerState> {
     let _work = crate::app_update::begin_work(app).ok()?;
+    if mouse_macro::is_active(app) {
+        return None;
+    }
     app.try_state::<AutoClicker>()?
         .engine
         .hotkey(shortcut, state)
@@ -263,7 +267,13 @@ fn set_running(app: &AppHandle, running: bool) -> Result<AutoClickerState, Strin
     let clicker = clicker_state(app)?;
     let (state, changed) = if running {
         let _work = crate::app_update::begin_work(app).map_err(|error| error.message)?;
-        shortcuts::while_not_recording(app, || clicker.engine.set_running(true))?
+        shortcuts::while_not_recording(app, || {
+            if mouse_macro::is_active(app) {
+                return Err(CommandError::busy("请先停止鼠标录制或播放，再开始连点。"));
+            }
+            clicker.engine.set_running(true).map_err(CommandError::busy)
+        })
+        .map_err(|error| error.message)?
     } else {
         clicker.engine.set_running(false)?
     };

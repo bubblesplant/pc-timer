@@ -121,10 +121,10 @@ pub(super) struct Display {
     primary: bool,
 }
 
-pub(super) struct DesktopDpi(DPI_AWARENESS_CONTEXT);
+pub(crate) struct DesktopDpi(DPI_AWARENESS_CONTEXT);
 
 impl DesktopDpi {
-    pub(super) fn enter() -> Result<Self, CommandError> {
+    pub(crate) fn enter() -> Result<Self, CommandError> {
         let previous =
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         if previous.is_null() {

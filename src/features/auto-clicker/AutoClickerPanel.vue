@@ -4,7 +4,11 @@ import { computed, nextTick, ref, useTemplateRef } from 'vue'
 import { buttons } from './autoClickerSettings'
 import AutoClickerSettings from './AutoClickerSettings.vue'
 
-const props = defineProps<{ desktop: boolean; controller: ReturnType<typeof useAutoClicker> }>()
+const props = defineProps<{
+  desktop: boolean
+  controller: ReturnType<typeof useAutoClicker>
+  mouseMacroActive: boolean
+}>()
 const emit = defineEmits<{ shortcuts: [] }>()
 const expanded = ref(true)
 const disclosure = useTemplateRef<HTMLButtonElement>('disclosure')
@@ -126,9 +130,11 @@ async function changeRunning(next: boolean) {
             ? '网页预览不支持鼠标连点，请打开 Windows 桌面版。'
             : running
               ? '按全局快捷键或「停止」结束连点。'
-              : dirty
-                ? '先保存修改。已绑定的快捷键只使用保存过的设置。'
-                : '开始后有至少 1 秒移动鼠标，随后会在指针位置连点。'
+              : mouseMacroActive
+                ? '停止鼠标录制或播放后可开始连点。'
+                : dirty
+                  ? '先保存修改。已绑定的快捷键只使用保存过的设置。'
+                  : '开始后有至少 1 秒移动鼠标，随后会在指针位置连点。'
         }}
       </p>
       <div v-if="!running" class="clicker-actions">
@@ -139,7 +145,7 @@ async function changeRunning(next: boolean) {
           ref="start-button"
           class="clicker-start"
           type="button"
-          :disabled="!canStart"
+          :disabled="!canStart || mouseMacroActive"
           @click="changeRunning(true)"
         >
           {{ pending === 'start' ? '启动中…' : '开始连点' }}

@@ -2,7 +2,7 @@
 import type { ToolboxPage } from './toolboxApi'
 import ToolboxIcon from './ToolboxIcon.vue'
 
-defineProps<{ page: ToolboxPage; running: boolean }>()
+defineProps<{ page: ToolboxPage; running: boolean; mouseMacroActive: boolean }>()
 const emit = defineEmits<{ change: [page: ToolboxPage] }>()
 
 const tools = [
@@ -36,9 +36,9 @@ const tools = [
         <ToolboxIcon :name="tool.page" />
         <span class="toolbox-nav-label">{{ tool.label }}</span>
         <span
-          v-if="tool.page === 'clicker' && running"
+          v-if="tool.page === 'clicker' && (running || mouseMacroActive)"
           class="toolbox-nav-running"
-          title="连点运行中"
+          :title="running ? '连点运行中' : '鼠标录制或播放进行中'"
         />
       </button>
     </nav>

@@ -1,4 +1,4 @@
-mod desktop;
+pub(crate) mod desktop;
 mod live;
 pub(crate) mod longshot;
 pub(crate) mod recording;

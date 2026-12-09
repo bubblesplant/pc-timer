@@ -13,7 +13,7 @@ use tauri::{
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 use tokio::sync::{Mutex, RwLock, RwLockReadGuard};
 
-use crate::{auto_clicker, capture, image_tools, toolbox_error::CommandError};
+use crate::{auto_clicker, capture, image_tools, mouse_macro, toolbox_error::CommandError};
 
 const DOWNLOAD_PAGE: &str = "https://github.com/bubblesplant/pc-timer/releases/latest";
 const RELEASE_DOWNLOADS: &str = "https://github.com/bubblesplant/pc-timer/releases/download";
@@ -251,6 +251,9 @@ fn require_idle(app: &AppHandle) -> Result<(), CommandError> {
     image_tools::require_idle_for_update(app)?;
     if auto_clicker::is_running(app) {
         return Err(CommandError::busy("请先停止自动连点，再安装更新。"));
+    }
+    if mouse_macro::is_active(app) {
+        return Err(CommandError::busy("请先停止鼠标录制或播放，再安装更新。"));
     }
     Ok(())
 }

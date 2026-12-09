@@ -7,6 +7,7 @@ mod auto_clicker;
 mod capture;
 mod compact;
 mod image_tools;
+mod mouse_macro;
 mod shortcuts;
 mod taskbar_clock;
 mod time_zone;
@@ -26,6 +27,7 @@ fn main() {
         )
         .manage(compact::CompactMode::default())
         .manage(image_tools::ImageTools::default())
+        .manage(mouse_macro::MouseMacro::default())
         .manage(shortcuts::Shortcuts::default())
         .setup(|app| {
             shortcuts::install(app);
@@ -40,6 +42,10 @@ fn main() {
             auto_clicker::get_auto_clicker_state,
             auto_clicker::configure_auto_clicker,
             auto_clicker::set_auto_clicker_running,
+            mouse_macro::mouse_macro_get,
+            mouse_macro::mouse_macro_record,
+            mouse_macro::mouse_macro_play,
+            mouse_macro::mouse_macro_stop,
             capture::capabilities,
             capture::capture_begin,
             capture::capture_get,
@@ -103,6 +109,7 @@ fn main() {
             }
             WindowEvent::CloseRequested { api, .. } if label == "main" => {
                 api.prevent_close();
+                mouse_macro::stop(app);
                 if tray::is_registered(app)
                     && app
                         .get_webview_window("main")
@@ -121,6 +128,7 @@ fn main() {
                 if label == "main" {
                     app_update::stop_scheduled_checks(app);
                     shortcuts::stop_recording();
+                    mouse_macro::shutdown(app);
                     capture::recording::window_closed(app, &label);
                     auto_clicker::shutdown(app);
                 }
@@ -133,6 +141,7 @@ fn main() {
         },
         RunEvent::ExitRequested { .. } | RunEvent::Exit => {
             shortcuts::stop_recording();
+            mouse_macro::shutdown(app);
             capture::recording::window_closed(app, "main");
             capture::shutdown(app);
             auto_clicker::shutdown(app);

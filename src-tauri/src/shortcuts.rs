@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{auto_clicker, capture, toolbox_error::CommandError};
+use crate::{auto_clicker, capture, mouse_macro, toolbox_error::CommandError};
 
 const CHANGED: &str = "toolbox-shortcuts-changed";
 const CAPTURED: &str = "toolbox-shortcut-captured";
@@ -468,12 +468,12 @@ pub(crate) fn configure_binding(
 
 pub(crate) fn while_not_recording<R>(
     app: &AppHandle,
-    operation: impl FnOnce() -> Result<R, String>,
-) -> Result<R, String> {
+    operation: impl FnOnce() -> Result<R, CommandError>,
+) -> Result<R, CommandError> {
     let shortcuts = app.state::<Shortcuts>();
-    let current = registry(&shortcuts).map_err(|error| error.message)?;
+    let current = registry(&shortcuts)?;
     if current.recording.is_some() {
-        return Err("请先结束快捷键录入，再启动连点器。".to_owned());
+        return Err(CommandError::busy("请先结束快捷键录入，再开始鼠标操作。"));
     }
     let result = operation();
     drop(current);
@@ -802,6 +802,9 @@ fn observe(window: &WebviewWindow, action_id: ActionId) -> Result<CaptureId, Com
     let mut bindings = registry(&shortcuts)?;
     if auto_clicker::is_running(app) {
         return Err(CommandError::busy("请先停止连点器，再录入快捷键。"));
+    }
+    if mouse_macro::is_active(app) {
+        return Err(CommandError::busy("请先停止鼠标录制或播放，再录入快捷键。"));
     }
     if bindings.recording.is_some() {
         return Err(CommandError::busy("正在录入其他快捷键。"));
