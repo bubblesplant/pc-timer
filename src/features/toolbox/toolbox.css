@@ -1,6 +1,6 @@
 .toolbox-shell {
   display: grid;
-  grid-template-columns: 160px minmax(0, 1fr);
+  grid-template-columns: clamp(168px, 22vw, 188px) minmax(0, 1fr);
   min-height: 100dvh;
   background: linear-gradient(
     128deg,
@@ -23,8 +23,8 @@
   min-width: 0;
   height: 100dvh;
   flex-direction: column;
-  gap: 16px;
-  padding: 10px 8px 16px;
+  gap: 19px;
+  padding: 12px 11px 17px;
   overflow-y: auto;
   border-right: 1px solid var(--paper-edge);
   background:
@@ -52,6 +52,8 @@
 }
 
 .toolbox-brand img {
+  width: min(44px, 100%);
+  height: auto;
   flex: none;
   object-fit: contain;
   filter: drop-shadow(0 2px 3px var(--shadow));
@@ -63,7 +65,7 @@
 }
 
 .toolbox-brand-copy strong {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 750;
 }
 
@@ -80,22 +82,22 @@
   position: relative;
   isolation: isolate;
   display: flex;
-  min-height: 34px;
-  gap: 9px;
+  min-height: 42px;
+  gap: 11px;
   align-items: center;
   padding: 5px 12px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--ink);
-  font-size: 14px;
+  font-size: 15px;
   text-align: left;
   white-space: nowrap;
 }
 
 .toolbox-nav button > svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 
 .toolbox-nav button:focus-visible {
@@ -105,8 +107,9 @@
 .toolbox-nav button::before {
   position: absolute;
   z-index: -1;
-  inset-block: 4px;
+  inset-block: 7px;
   inset-inline: 4px 12px;
+  max-width: 136px;
   border-radius: 7px;
   pointer-events: none;
   content: '';
@@ -261,12 +264,13 @@
   }
 
   .toolbox-nav button {
+    min-height: 38px;
     justify-content: center;
     padding-inline: 0;
   }
 
   .toolbox-nav button::before {
-    inset-inline: 5px;
+    inset: 5px;
   }
 
   .toolbox-nav-running {
