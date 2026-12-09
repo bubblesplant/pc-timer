@@ -96,7 +96,6 @@
 
 .toolbox-nav button[aria-current='page'] {
   color: var(--toolbox-ink);
-  font-weight: 600;
 }
 
 .toolbox-nav button[aria-current='page'] > svg {
@@ -119,7 +118,7 @@
 }
 
 .toolbox-nav-indicator.is-sliding {
-  transition: transform 200ms cubic-bezier(0.2, 0.7, 0.3, 1);
+  transition: transform 280ms cubic-bezier(0.2, 0.7, 0.3, 1);
 }
 
 .toolbox-nav-running {
