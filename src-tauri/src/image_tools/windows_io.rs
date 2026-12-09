@@ -35,11 +35,11 @@ use windows_sys::core::w;
 
 use super::CommandError;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct WindowId(usize);
 
 impl WindowId {
-    fn handle(self) -> Result<HWND, CommandError> {
+    pub(super) fn handle(self) -> Result<HWND, CommandError> {
         let handle = self.0 as HWND;
         if unsafe { IsWindow(handle) } == 0 {
             return Err(CommandError::cancelled("操作窗口已关闭。"));
@@ -55,10 +55,10 @@ pub(super) fn owner_window(window: &WebviewWindow) -> Result<WindowId, CommandEr
     Ok(WindowId(hwnd.0 as usize))
 }
 
-struct Clipboard;
+pub(super) struct Clipboard;
 
 impl Clipboard {
-    fn open(window: WindowId) -> Result<Self, CommandError> {
+    pub(super) fn open(window: WindowId) -> Result<Self, CommandError> {
         for attempt in 0..6 {
             if unsafe { OpenClipboard(window.handle()?) } != 0 {
                 return Ok(Self);
@@ -185,11 +185,26 @@ pub(super) fn copy_image(
 }
 
 pub(super) fn choose_png_path(window: WindowId) -> Result<PathBuf, CommandError> {
+    choose_picture_path(window, "截图", false)
+}
+
+pub(super) fn choose_picture_path(
+    window: WindowId,
+    name: &str,
+    jpeg: bool,
+) -> Result<PathBuf, CommandError> {
+    let (extension, filter, title) = if jpeg {
+        ("jpg", "JPEG 图片\0*.jpg;*.jpeg\0\0", w!("保存 JPEG 图片"))
+    } else {
+        ("png", "PNG 图片\0*.png\0\0", w!("保存 PNG 图片"))
+    };
     let mut filename = vec![0; 32_768];
-    for (slot, unit) in filename.iter_mut().zip("截图.png".encode_utf16()) {
+    let default_name = format!("{name}.{extension}");
+    for (slot, unit) in filename.iter_mut().zip(default_name.encode_utf16()) {
         *slot = unit;
     }
-    let filter: Vec<u16> = "PNG 图片\0*.png\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let default_extension: Vec<u16> = extension.encode_utf16().chain([0]).collect();
     let mut dialog = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: window.handle()?,
@@ -197,8 +212,8 @@ pub(super) fn choose_png_path(window: WindowId) -> Result<PathBuf, CommandError>
         nFilterIndex: 1,
         lpstrFile: filename.as_mut_ptr(),
         nMaxFile: filename.len() as u32,
-        lpstrTitle: w!("保存 PNG 截图"),
-        lpstrDefExt: w!("png"),
+        lpstrTitle: title,
+        lpstrDefExt: default_extension.as_ptr(),
         Flags: OFN_OVERWRITEPROMPT
             | OFN_PATHMUSTEXIST
             | OFN_NOCHANGEDIR
@@ -218,11 +233,13 @@ pub(super) fn choose_png_path(window: WindowId) -> Result<PathBuf, CommandError>
     let end = filename.iter().position(|unit| *unit == 0).unwrap_or(0);
     let path = PathBuf::from(OsString::from_wide(&filename[..end]));
     if !path.is_absolute()
-        || !path
-            .extension()
-            .is_some_and(|suffix| suffix.eq_ignore_ascii_case("png"))
+        || !path.extension().is_some_and(|suffix| {
+            suffix.eq_ignore_ascii_case(extension) || (jpeg && suffix.eq_ignore_ascii_case("jpeg"))
+        })
     {
-        return Err(CommandError::invalid("请选择以 .png 结尾的保存文件。"));
+        return Err(CommandError::invalid(format!(
+            "请选择以 .{extension} 结尾的保存文件。"
+        )));
     }
     Ok(path)
 }
@@ -275,16 +292,24 @@ pub(super) fn save_png(
     png: &[u8],
     before_commit: impl FnOnce() -> Result<(), CommandError>,
 ) -> Result<(), CommandError> {
+    save_verified_file(path, png, before_commit)
+}
+
+pub(super) fn save_verified_file(
+    path: &Path,
+    bytes: &[u8],
+    before_commit: impl FnOnce() -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
     let parent = path
         .parent()
         .ok_or_else(|| CommandError::invalid("保存目录无效。"))?;
     let (mut pending, mut file) = PendingFile::create(parent)?;
     let result = (|| {
-        file.write_all(png)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         file.seek(SeekFrom::Start(0))?;
         let mut buffer = [0; 32_768];
-        for chunk in png.chunks(buffer.len()) {
+        for chunk in bytes.chunks(buffer.len()) {
             let actual = &mut buffer[..chunk.len()];
             file.read_exact(actual)?;
             if actual != chunk {
@@ -295,7 +320,7 @@ pub(super) fn save_png(
     })();
     drop(file);
     if !matches!(result, Ok::<bool, std::io::Error>(true)) {
-        return Err(CommandError::io("写入或校验 PNG 临时文件失败。"));
+        return Err(CommandError::io("写入或校验临时文件失败。"));
     }
     let wide = |path: &Path| {
         path.as_os_str()
@@ -314,7 +339,7 @@ pub(super) fn save_png(
         )
     } == 0
     {
-        return Err(CommandError::io("无法提交 PNG，请检查目标文件是否被占用。"));
+        return Err(CommandError::io("无法提交文件，请检查目标是否被占用。"));
     }
     pending.committed = true;
     Ok(())

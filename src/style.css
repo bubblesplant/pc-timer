@@ -12,7 +12,7 @@
   --numbers: Bahnschrift, 'Segoe UI Variable', sans-serif;
 }
 
-:root:has(.miniclock[data-mode='transparent'], .pin-window) {
+:root:has(.miniclock[data-mode='transparent'], .pin-window, .pin-controls) {
   background: transparent;
 }
 
@@ -25,7 +25,7 @@ body {
   min-width: 280px;
   margin: 0;
 }
-body:has(.miniclock, .pin-window) {
+body:has(.miniclock, .pin-window, .pin-controls) {
   min-width: 0;
   overflow: hidden;
 }

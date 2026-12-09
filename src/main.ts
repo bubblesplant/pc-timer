@@ -15,7 +15,11 @@ const pinId = query.get('pinId')
 if (isTauri() && role === 'capture' && sessionId && monitorId) {
   createVaporApp(CaptureWindow, { sessionId, monitorId }).mount('#app')
 } else if (isTauri() && role === 'pin' && pinId) {
-  createVaporApp(PinWindow, { pinId }).mount('#app')
+  createVaporApp(PinWindow, { pinId, controls: query.get('controls') === '1' }).mount('#app')
+} else if (isTauri() && role === 'collage') {
+  void import('./features/collage/CollageWindow.vue').then(({ default: CollageWindow }) => {
+    createVaporApp(CollageWindow).mount('#app')
+  })
 } else {
   createVaporApp(App).mount('#app')
 }

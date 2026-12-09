@@ -117,3 +117,18 @@ it('releases evicted assets only after no filmstrip or editor still uses the ass
     ['image_release', { image: nextEvicted }],
   ])
 })
+
+it('opens a composed image for editing and keeps the current screenshot filmstrip', async () => {
+  const capture = await mountReady()
+  const screenshot = image('screenshot')
+  emit(snapshot({ state: 'finished', image: screenshot }))
+  const composed = image('composed')
+
+  capture.openCollageImage(composed)
+  capture.openCollageImage(composed)
+
+  expect(capture.image.value).toEqual(composed)
+  expect(capture.entries.value.map((entry) => entry.image)).toEqual([composed, screenshot])
+  await nextTick()
+  expect(request.mock.calls.filter(([command]) => command === 'image_release')).toEqual([])
+})

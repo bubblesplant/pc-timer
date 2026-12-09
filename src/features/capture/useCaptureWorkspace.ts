@@ -43,6 +43,21 @@ export function useCaptureWorkspace(desktop: boolean) {
     }
   }
 
+  function remember(entry: CaptureEntry) {
+    const recent = [
+      entry,
+      ...entries.value.filter(({ sessionId }) => sessionId !== entry.sessionId),
+    ]
+    entries.value = recent.slice(0, 5)
+    selected.value = entry.sessionId
+    const evicted = recent.slice(5)
+    if (evicted.length) void nextTick(() => releaseEvicted(evicted))
+  }
+
+  function openCollageImage(image: ImageRef) {
+    remember({ sessionId: `collage-${image.assetId}`, image })
+  }
+
   function accept(snapshot: CaptureSnapshot) {
     if (!mounted || completed.has(snapshot.sessionId)) return
     if (
@@ -64,11 +79,7 @@ export function useCaptureWorkspace(desktop: boolean) {
     completed.add(snapshot.sessionId)
     if (completed.size > 32) completed.delete(completed.values().next().value!)
     if (snapshot.state === 'finished' && snapshot.image) {
-      const recent = [{ sessionId: snapshot.sessionId, image: snapshot.image }, ...entries.value]
-      entries.value = recent.slice(0, 5)
-      selected.value = snapshot.sessionId
-      const evicted = recent.slice(5)
-      if (evicted.length) void nextTick(() => releaseEvicted(evicted))
+      remember({ sessionId: snapshot.sessionId, image: snapshot.image })
     } else if (snapshot.state === 'failed') {
       error.value = toolboxError(snapshot.error, '截图失败。请重新框选。')
     }
@@ -152,5 +163,6 @@ export function useCaptureWorkspace(desktop: boolean) {
     connect,
     begin,
     update,
+    openCollageImage,
   }
 }

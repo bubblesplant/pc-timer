@@ -8,7 +8,13 @@ publish = false
 tauri-build = { version = "2.7.6", features = [] }
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["gif", "png"] }
+image = { version = "0.25.10", default-features = false, features = [
+  "bmp",
+  "gif",
+  "jpeg",
+  "png",
+  "webp",
+] }
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11.2"
 tauri = { version = "2.12.7", features = ["tray-icon"] }

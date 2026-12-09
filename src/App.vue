@@ -1,5 +1,6 @@
 <script setup vapor lang="ts">
-import type { ToolboxPage } from './features/toolbox/toolboxApi'
+import type { UnlistenFn } from '@tauri-apps/api/event'
+import type { ImageRef, ToolboxPage } from './features/toolbox/toolboxApi'
 import { isTauri } from '@tauri-apps/api/core'
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
 import AutoClickerPanel from './features/auto-clicker/AutoClickerPanel.vue'
@@ -13,6 +14,7 @@ import SystemClockCard from './features/clocks/SystemClockCard.vue'
 import { useClockTick } from './features/clocks/useClockTick'
 import { useHomeTimeZone } from './features/clocks/useHomeTimeZone'
 import { useSystemTimeZone } from './features/clocks/useSystemTimeZone'
+import PinWorkspace from './features/pin/PinWorkspace.vue'
 import TaskbarClock from './features/taskbar/TaskbarClock.vue'
 import TaskbarModeButtons from './features/taskbar/TaskbarModeButtons.vue'
 import { useTaskbarClock } from './features/taskbar/useTaskbarClock'
@@ -20,6 +22,7 @@ import TimeZoneDialog from './features/time-zone/TimeZoneDialog.vue'
 import ShortcutSettings from './features/toolbox/ShortcutSettings.vue'
 import ToolboxSidebar from './features/toolbox/ToolboxSidebar.vue'
 import ToolboxTitlebar from './features/toolbox/ToolboxTitlebar.vue'
+import { toolboxError, toolboxListen, toolboxRequest } from './features/toolbox/toolboxApi'
 import TranslationSettings from './features/translate/TranslationSettings.vue'
 import TranslationWorkspace from './features/translate/TranslationWorkspace.vue'
 import { useTranslation } from './features/translate/useTranslation'
@@ -29,6 +32,7 @@ import { useAppUpdate } from './features/update/useAppUpdate'
 const desktop = isTauri()
 const page = ref<ToolboxPage>('clock')
 const notice = ref('')
+const imageToolError = ref('')
 const timeZoneDialog = useTemplateRef('time-zone-dialog')
 const taskbarClock = useTemplateRef('taskbar-clock')
 const taskbarControls = useTemplateRef('taskbar-controls')
@@ -95,6 +99,8 @@ const {
 const compactDateContext = computed(() => `${homeClock.value.date}，${homeLabel.value}`)
 
 let systemTimer: number | undefined
+let mounted = false
+const imageToolListeners: UnlistenFn[] = []
 
 function openTimeZoneDialog(target: 'home' | 'system') {
   if (!compactBusy.value) {
@@ -128,8 +134,39 @@ function refreshOnFocus() {
   }
 }
 
+async function listenToImageTools() {
+  const subscriptions = await Promise.allSettled([
+    toolboxListen<ImageRef>('toolbox-collage-edit', async (image) => {
+      if (!mounted) return
+      try {
+        await toolboxRequest('collage_edit_ack', { image })
+        if (!mounted) return
+        capture.openCollageImage(image)
+        page.value = 'capture'
+        void setCompact(null)
+      } catch (failure) {
+        if (mounted) imageToolError.value = toolboxError(failure, '无法打开拼图成图。')
+      }
+    }),
+    ...['toolbox-pin-error', 'toolbox-collage-error'].map((event) =>
+      toolboxListen<unknown>(event, (failure) => {
+        imageToolError.value = toolboxError(failure, '图片操作未完成，请重试。')
+        void setCompact(null)
+      }),
+    ),
+  ])
+  for (const subscription of subscriptions) {
+    if (subscription.status === 'fulfilled') {
+      if (mounted) imageToolListeners.push(subscription.value)
+      else subscription.value()
+    }
+  }
+}
+
 onMounted(() => {
+  mounted = true
   if (desktop) {
+    void listenToImageTools()
     void updater.start()
     void refreshSystemClock()
     void loadSystemOptions().catch(() => undefined)
@@ -140,6 +177,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  mounted = false
+  for (const unlisten of imageToolListeners.splice(0)) unlisten()
   window.clearInterval(systemTimer)
   window.removeEventListener('focus', refreshOnFocus)
   document.removeEventListener('visibilitychange', refreshOnFocus)
@@ -192,6 +231,10 @@ onUnmounted(() => {
       </div>
 
       <div class="toolbox-content">
+        <div v-if="imageToolError" class="toolbox-paper image-tool-error">
+          <p class="toolbox-warning" role="alert">{{ imageToolError }}</p>
+          <button type="button" class="toolbox-button" @click="imageToolError = ''">知道了</button>
+        </div>
         <section v-if="page === 'clock'" class="clock-workspace" aria-label="时间和小钟">
           <div class="clock-intro">
             <p class="toolbox-muted">你的时间，不随系统走。</p>
@@ -269,17 +312,7 @@ onUnmounted(() => {
           :controller="capture"
           @translate="translateSelection"
         />
-        <section v-else-if="page === 'pin'" class="toolbox-paper toolbox-planned">
-          <h2>静态贴图</h2>
-          <p class="toolbox-muted">从截图工具条点击「贴到桌面」，即可打开独立置顶的图片窗口。</p>
-          <div>
-            <button type="button" class="toolbox-button" @click="page = 'capture'">
-              前往截图标注
-            </button>
-          </div>
-          <strong>计划中</strong>
-          <p class="toolbox-muted">更多贴图类型、贴图分组和独立拼图将在第二批交付。</p>
-        </section>
+        <PinWorkspace v-else-if="page === 'pin'" :desktop="desktop" />
         <TranslationWorkspace
           v-else-if="page === 'translate'"
           :controller="translation"
@@ -298,6 +331,18 @@ onUnmounted(() => {
 <style scoped>
 .clock-workspace {
   max-width: 680px;
+}
+
+.image-tool-error {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.image-tool-error button {
+  flex: none;
 }
 
 .clock-intro {

@@ -26,7 +26,7 @@ use windows_sys::Win32::{
     },
 };
 
-use crate::{auto_clicker, capture, mouse_macro, toolbox_error::CommandError};
+use crate::{auto_clicker, capture, image_tools::pins, mouse_macro, toolbox_error::CommandError};
 
 const CHANGED: &str = "toolbox-shortcuts-changed";
 const CAPTURED: &str = "toolbox-shortcut-captured";
@@ -41,6 +41,7 @@ const UNREGISTER_WARNING: &str =
 pub(crate) enum ActionId {
     CaptureRegion,
     ToggleAutoClicker,
+    PinClipboard,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -165,7 +166,7 @@ pub(crate) struct ShortcutSnapshot {
 
 struct Registry {
     revision: u64,
-    bindings: [Binding; 2],
+    bindings: [Binding; 3],
     next_capture: u64,
     recording: Option<Recording>,
     pending_hotkey: Option<(Shortcut, Instant)>,
@@ -178,6 +179,7 @@ impl Default for Registry {
             bindings: [
                 Binding::empty(ActionId::CaptureRegion),
                 Binding::empty(ActionId::ToggleAutoClicker),
+                Binding::empty(ActionId::PinClipboard),
             ],
             next_capture: 0,
             recording: None,
@@ -191,6 +193,7 @@ impl Registry {
         match id {
             ActionId::CaptureRegion => 0,
             ActionId::ToggleAutoClicker => 1,
+            ActionId::PinClipboard => 2,
         }
     }
 
@@ -299,39 +302,50 @@ pub(crate) fn initialize(
     (registered, warning)
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CapturePreferences {
+struct ImageShortcutPreferences {
     capture_region: Option<String>,
+    pin_clipboard: Option<String>,
 }
 
-fn capture_path(app: &AppHandle) -> Result<std::path::PathBuf, CommandError> {
+fn image_shortcuts_path(app: &AppHandle) -> Result<std::path::PathBuf, CommandError> {
     app.path()
         .app_local_data_dir()
         .map(|directory| directory.join(SETTINGS_FILE))
-        .map_err(|_| CommandError::unavailable("找不到截图快捷键设置目录。"))
+        .map_err(|_| CommandError::unavailable("找不到图片快捷键设置目录。"))
 }
 
-pub(crate) fn load_capture_binding(app: &AppHandle) {
-    let loaded = capture_path(app).and_then(|path| {
+pub(crate) fn load_image_bindings(app: &AppHandle) {
+    let loaded = image_shortcuts_path(app).and_then(|path| {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(_) => return Err(CommandError::io("无法读取已保存的截图快捷键。")),
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Ok(ImageShortcutPreferences::default());
+            }
+            Err(_) => return Err(CommandError::io("无法读取已保存的图片快捷键。")),
         };
-        let config: CapturePreferences = serde_json::from_slice(&bytes)
-            .map_err(|_| CommandError::invalid("保存的截图快捷键无效，请重新设置。"))?;
-        config
-            .capture_region
-            .as_deref()
-            .map(Chord::parse)
-            .transpose()
+        serde_json::from_slice(&bytes)
+            .map_err(|_| CommandError::invalid("保存的图片快捷键无效，请重新设置。"))
     });
-    let (chord, warning) = match loaded {
-        Ok(chord) => (chord, None),
-        Err(error) => (None, Some(error.message)),
-    };
-    initialize(app, ActionId::CaptureRegion, chord, warning);
+    match loaded {
+        Ok(config) => {
+            for (action, text) in [
+                (ActionId::CaptureRegion, config.capture_region),
+                (ActionId::PinClipboard, config.pin_clipboard),
+            ] {
+                match text.as_deref().map(Chord::parse).transpose() {
+                    Ok(chord) => initialize(app, action, chord, None),
+                    Err(error) => initialize(app, action, None, Some(error.message)),
+                };
+            }
+        }
+        Err(error) => {
+            for action in [ActionId::CaptureRegion, ActionId::PinClipboard] {
+                initialize(app, action, None, Some(error.message.clone()));
+            }
+        }
+    }
 }
 
 pub(crate) fn persist_json(
@@ -514,8 +528,10 @@ fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     if let Some(state) = clicker {
         auto_clicker::emit_state(app, &state);
     }
-    if action == Some(ActionId::CaptureRegion) {
-        capture::via_shortcut(app);
+    match action {
+        Some(ActionId::CaptureRegion) => capture::via_shortcut(app),
+        Some(ActionId::PinClipboard) => pins::via_shortcut(app),
+        _ => {}
     }
 }
 
@@ -555,13 +571,25 @@ pub(crate) async fn shortcut_set(
                 return Err(CommandError::stale("快捷键已变化，请刷新后重试。"));
             }
             match request.action_id {
-                ActionId::CaptureRegion => {
-                    let settings = CapturePreferences {
-                        capture_region: next.as_ref().map(|chord| chord.text.clone()),
+                ActionId::CaptureRegion | ActionId::PinClipboard => {
+                    let settings = {
+                        let bindings = registry(&shortcuts)?;
+                        let chord_for = |action| {
+                            if action == request.action_id {
+                                next.as_ref()
+                            } else {
+                                bindings.binding(action).chord.as_ref()
+                            }
+                            .map(|chord| chord.text.clone())
+                        };
+                        ImageShortcutPreferences {
+                            capture_region: chord_for(ActionId::CaptureRegion),
+                            pin_clipboard: chord_for(ActionId::PinClipboard),
+                        }
                     };
-                    let path = capture_path(&app)?;
+                    let path = image_shortcuts_path(&app)?;
                     configure_binding(&app, request.action_id, next, || {
-                        persist_json(&path, &settings, "无法保存截图快捷键。")
+                        persist_json(&path, &settings, "无法保存图片快捷键。")
                     })?;
                 }
                 ActionId::ToggleAutoClicker => {
@@ -929,7 +957,16 @@ mod tests {
         let occupied = Chord::parse("Ctrl+Alt+F8").unwrap();
         state.binding_mut(ActionId::ToggleAutoClicker).chord = Some(occupied.clone());
         assert!(state.conflicts(ActionId::CaptureRegion, occupied.shortcut));
+        assert!(state.conflicts(ActionId::PinClipboard, occupied.shortcut));
         assert!(!state.conflicts(ActionId::ToggleAutoClicker, occupied.shortcut));
+    }
+
+    #[test]
+    fn reads_previous_image_shortcut_preferences() {
+        let settings: ImageShortcutPreferences =
+            serde_json::from_str(r#"{"captureRegion":"Ctrl+1"}"#).unwrap();
+        assert_eq!(settings.capture_region.as_deref(), Some("Ctrl+1"));
+        assert!(settings.pin_clipboard.is_none());
     }
 
     #[test]

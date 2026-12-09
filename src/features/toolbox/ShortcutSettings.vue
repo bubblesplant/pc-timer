@@ -20,6 +20,7 @@ interface ShortcutDraft {
 const props = defineProps<{ desktop: boolean; clickerRunning: boolean }>()
 const actions = [
   { id: 'captureRegion', label: '区域截图', description: '冻结当前屏幕并开始框选。' },
+  { id: 'pinClipboard', label: '剪贴板贴图', description: '把剪贴板中的图片贴到桌面。' },
   { id: 'toggleAutoClicker', label: '连点启停', description: '开始或立即停止鼠标连点。' },
 ] as const
 const plannedSettings = ['外观与启动', '剪贴板与保存', '网络代理', '配置迁移']
@@ -212,11 +213,11 @@ async function save() {
   }
 }
 
-async function clearCaptureBinding() {
+async function clearBinding(actionId: 'captureRegion' | 'pinClipboard', label: string) {
   const current = snapshot.value
   if (
     !current ||
-    !bindingOf('captureRegion')?.chord ||
+    !bindingOf(actionId)?.chord ||
     draft.value ||
     pending.value ||
     props.clickerRunning
@@ -228,20 +229,20 @@ async function clearCaptureBinding() {
   try {
     accept(
       await toolboxRequest<ShortcutSnapshot>('shortcut_set', {
-        actionId: 'captureRegion',
+        actionId,
         chord: null,
         expectedRevision: current.revision,
       }),
     )
-    if (mounted) notice.value = '已解除区域截图快捷键。'
+    if (mounted) notice.value = `已解除${label}快捷键。`
   } catch (failure) {
     if (mounted) error.value = toolboxError(failure, '未能解除绑定，原快捷键保持不变。')
   } finally {
     if (mounted) pending.value = null
   }
-  if (mounted && !bindingOf('captureRegion')?.chord) {
+  if (mounted && !bindingOf(actionId)?.chord) {
     await nextTick()
-    document.getElementById('shortcut-captureRegion')?.focus({ preventScroll: true })
+    document.getElementById(`shortcut-${actionId}`)?.focus({ preventScroll: true })
   }
 }
 
@@ -334,12 +335,12 @@ async function saveButton(event: MouseEvent) {
           {{ draft?.actionId === action.id ? '重新录入' : '录入' }}
         </button>
         <button
-          v-if="action.id === 'captureRegion' && bindingOf(action.id)?.chord"
+          v-if="action.id !== 'toggleAutoClicker' && bindingOf(action.id)?.chord"
           type="button"
           class="toolbox-button"
-          aria-label="解除绑定：区域截图"
+          :aria-label="`解除${action.label}绑定`"
           :disabled="!desktop || Boolean(draft) || Boolean(pending) || clickerRunning"
-          @click="clearCaptureBinding"
+          @click="clearBinding(action.id, action.label)"
         >
           {{ pending === 'clear' ? '正在解除…' : '解除绑定' }}
         </button>

@@ -27,12 +27,13 @@ fn main() {
         )
         .manage(compact::CompactMode::default())
         .manage(image_tools::ImageTools::default())
+        .manage(image_tools::collage::CollageState::default())
         .manage(mouse_macro::MouseMacro::default())
         .manage(shortcuts::Shortcuts::default())
         .setup(|app| {
             shortcuts::install(app);
             auto_clicker::setup(app);
-            shortcuts::load_capture_binding(app.handle());
+            shortcuts::load_image_bindings(app.handle());
             if let Err(error) = tray::setup(app) {
                 eprintln!("无法创建通知区入口：{error}");
             }
@@ -72,10 +73,24 @@ fn main() {
             image_tools::image_edit,
             image_tools::image_annotations,
             image_tools::image_output,
-            image_tools::pin_create,
-            image_tools::pin_get,
-            image_tools::pin_close,
-            image_tools::pin_menu,
+            image_tools::pins::pin_create,
+            image_tools::pins::pin_get,
+            image_tools::pins::pin_close,
+            image_tools::pins::pin_menu,
+            image_tools::pins::pin_list,
+            image_tools::pins::pin_import,
+            image_tools::pins::pin_update,
+            image_tools::pins::pin_manage,
+            image_tools::pins::pin_drag,
+            image_tools::collage::collage_open,
+            image_tools::collage::collage_close,
+            image_tools::collage::collage_add_image,
+            image_tools::collage::collage_get,
+            image_tools::collage::collage_import,
+            image_tools::collage::collage_save_draft,
+            image_tools::collage::collage_discard_draft,
+            image_tools::collage::collage_output,
+            image_tools::collage::collage_edit_ack,
             image_tools::ocr_start,
             image_tools::text_copy,
             image_tools::job_get,

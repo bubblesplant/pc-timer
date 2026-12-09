@@ -78,6 +78,7 @@ function applyEdit(next: ImageRef) {
       "
       :ocr-unavailable="capabilities?.disabledReasons.ocr"
       :allow-translation="desktop"
+      :allow-collage="desktop"
       @edit="applyEdit"
       @close="selected = null"
       @translate="emit('translate', $event)"

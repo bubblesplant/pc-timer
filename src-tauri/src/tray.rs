@@ -1,10 +1,11 @@
-use tauri::{App, AppHandle, Emitter, menu::MenuBuilder, tray::TrayIconBuilder};
+use tauri::{App, AppHandle, Emitter, async_runtime, menu::MenuBuilder, tray::TrayIconBuilder};
 
-use crate::auto_clicker;
+use crate::{auto_clicker, image_tools::collage};
 
 const TRAY_ID: &str = "pc-timer-tray";
 const TRAY_TITLE: &str = "泡泡桌面工具";
 const OPEN_SETTINGS: &str = "open-clock-settings";
+const OPEN_COLLAGE: &str = "open-collage";
 const STOP_AUTO_CLICKER: &str = "stop-auto-clicker";
 const QUIT: &str = "quit-clock";
 
@@ -15,6 +16,7 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
         .ok_or_else(|| tauri::Error::InvalidIcon(std::io::Error::other("找不到应用图标")))?;
     let menu = MenuBuilder::new(app)
         .text(OPEN_SETTINGS, "打开设置")
+        .text(OPEN_COLLAGE, "打开拼图工作台")
         .text(STOP_AUTO_CLICKER, "停止鼠标连点")
         .separator()
         .text(QUIT, format!("退出{TRAY_TITLE}"))
@@ -27,6 +29,14 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
         .on_menu_event(|app, event| match event.id().as_ref() {
             OPEN_SETTINGS => {
                 let _ = app.emit_to("main", "taskbar-settings-requested", ());
+            }
+            OPEN_COLLAGE => {
+                let app = app.clone();
+                async_runtime::spawn_blocking(move || {
+                    if let Err(error) = collage::open(&app) {
+                        let _ = app.emit_to("main", "toolbox-collage-error", error.message);
+                    }
+                });
             }
             STOP_AUTO_CLICKER => {
                 let _ = auto_clicker::stop(app);

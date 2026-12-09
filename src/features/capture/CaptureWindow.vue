@@ -64,6 +64,7 @@ const monitor = computed(() =>
   snapshot.value?.monitors.find((display) => display.monitorId === props.monitorId),
 )
 const recordingOnly = computed(() => snapshot.value?.purpose === 'recording')
+const collageCapture = computed(() => snapshot.value?.purpose === 'collage')
 const canSelect = computed(() => snapshot.value?.state === 'selecting' && Boolean(monitor.value))
 const displayRect = computed(() => {
   const chosen = snapshot.value?.state === 'editing' ? snapshot.value.selection : selection.value
@@ -301,7 +302,7 @@ async function submitSelection(rectangle: Rect) {
   }
 }
 
-async function finish(image: ImageRef) {
+async function finish(image: ImageRef, destination: 'workspace' | 'collage' = 'workspace') {
   const current = snapshot.value
   if (pending.value || mediaMode.value || mediaAction.value || current?.state !== 'editing') return
   pending.value = 'finish'
@@ -312,10 +313,11 @@ async function finish(image: ImageRef) {
         sessionId: props.sessionId,
         expectedRevision: current.revision,
         image,
+        destination,
       }),
     )
   } catch (failure) {
-    if (mounted) error.value = toolboxError(failure, '成图没有交回主窗，请重试完成。')
+    if (mounted) error.value = toolboxError(failure, '无法结束截图，请重试。')
     await getSnapshot().catch(() => undefined)
   } finally {
     if (mounted) pending.value = null
@@ -472,6 +474,9 @@ onUnmounted(() => {
         <span v-else-if="recordingOnly" class="capture-instructions">
           拖动框选录屏区域，松手后点击「开始录制」 · Esc 取消
         </span>
+        <span v-else-if="collageCapture" class="capture-instructions">
+          拖动框选图片区域，松手后点击「加入拼图」 · Esc 取消
+        </span>
         <span v-else class="capture-instructions">
           {{
             preview
@@ -496,6 +501,8 @@ onUnmounted(() => {
         :languages="capabilities?.ocrLanguages"
         :ocr-unavailable="capabilities?.disabledReasons.ocr"
         :longshot-unavailable="longshotUnavailable"
+        allow-collage
+        :collage-capture="collageCapture"
         :png-supported="
           capabilities
             ? capabilities.imageFormats.some((format) => format.toLowerCase() === 'png')
@@ -504,6 +511,7 @@ onUnmounted(() => {
         :finishing="Boolean(pending || mediaAction)"
         @edit="editedImage = $event"
         @finish="finish"
+        @collage="finish($event, 'collage')"
         @close="cancel"
         @longshot="startLongshot"
         @record="prepareRecording"

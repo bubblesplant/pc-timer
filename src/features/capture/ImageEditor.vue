@@ -65,6 +65,8 @@ const props = withDefaults(
     ocrUnavailable?: string
     pngSupported?: boolean
     allowTranslation?: boolean
+    allowCollage?: boolean
+    collageCapture?: boolean
     finishing?: boolean
     longshotUnavailable?: string
   }>(),
@@ -74,6 +76,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   edit: [image: ImageRef]
   finish: [image: ImageRef]
+  collage: [image: ImageRef]
   close: []
   longshot: [axis: ScrollAxis]
   record: []
@@ -103,7 +106,7 @@ const loading = ref(false)
 const previewFailed = ref(false)
 const previewAttempt = ref(0)
 const editing = shallowRef<EditChange | null>(null)
-const operation = ref<'ocr' | 'copyImage' | 'saveImage' | 'pin' | 'text' | null>(null)
+const operation = ref<'ocr' | 'copyImage' | 'saveImage' | 'pin' | 'collage' | 'text' | null>(null)
 const error = ref('')
 const notice = ref('')
 const gesture = shallowRef<Gesture | null>(null)
@@ -242,6 +245,7 @@ const activity = computed(() => {
   if (operation.value === 'copyImage') return '正在复制图片…'
   if (operation.value === 'saveImage') return '正在保存图片…'
   if (operation.value === 'pin') return '正在贴到桌面…'
+  if (operation.value === 'collage') return '正在加入拼图…'
   if (operation.value === 'text') return '正在复制文字…'
   return ''
 })
@@ -778,6 +782,26 @@ async function createPin() {
   }
 }
 
+async function addToCollage() {
+  if (actionsDisabled.value || !props.allowCollage) return
+  const image = props.image
+  error.value = ''
+  notice.value = ''
+  if (props.anchor) {
+    emit('collage', image)
+    return
+  }
+  operation.value = 'collage'
+  try {
+    await toolboxRequest('collage_add_image', { image })
+    if (isCurrent(image)) notice.value = '已加入拼图。'
+  } catch (failure) {
+    if (isCurrent(image)) error.value = toolboxError(failure, '无法加入拼图，请重试。')
+  } finally {
+    if (mounted) operation.value = null
+  }
+}
+
 function openOcr() {
   if (busy.value || !imageReady.value) return
   activeTool.value = null
@@ -876,12 +900,18 @@ function handleKey(event: KeyboardEvent) {
   }
   if (textPending.value) return
   const key = event.key.toLowerCase()
+  if (props.allowCollage && event.altKey && !event.ctrlKey && !event.metaKey && key === 'd') {
+    event.preventDefault()
+    if (!event.repeat) void addToCollage()
+    return
+  }
   if (
     event.ctrlKey &&
     key === 'c' &&
     !event.shiftKey &&
     !event.altKey &&
     !event.metaKey &&
+    !props.collageCapture &&
     !actionsDisabled.value &&
     props.pngSupported &&
     window.getSelection()?.isCollapsed !== false
@@ -1090,7 +1120,7 @@ onUnmounted(() => {
         </button>
       </div>
       <CaptureSelectionActions
-        v-if="anchor"
+        v-if="anchor && !collageCapture"
         :disabled="actionsDisabled"
         :recording-disabled="recordingDisabled"
         :longshot-unavailable="longshotUnavailable"
@@ -1098,10 +1128,17 @@ onUnmounted(() => {
         @record="emit('record')"
       />
       <div class="editor-actions" aria-label="成图操作">
-        <button type="button" class="toolbox-button" :disabled="actionsDisabled" @click="openOcr">
+        <button
+          v-if="!collageCapture"
+          type="button"
+          class="toolbox-button"
+          :disabled="actionsDisabled"
+          @click="openOcr"
+        >
           识字
         </button>
         <button
+          v-if="!collageCapture"
           type="button"
           class="toolbox-button is-icon"
           title="贴到桌面"
@@ -1112,6 +1149,21 @@ onUnmounted(() => {
           <ToolboxIcon name="pushpin" />
         </button>
         <button
+          v-if="allowCollage"
+          type="button"
+          class="toolbox-button"
+          :class="{ 'is-primary': collageCapture, 'is-icon': !collageCapture }"
+          title="加入拼图（Alt+D）"
+          aria-label="加入拼图"
+          aria-keyshortcuts="Alt+D"
+          :disabled="actionsDisabled"
+          @click="addToCollage"
+        >
+          <ToolboxIcon name="collage" />
+          <template v-if="collageCapture">加入拼图</template>
+        </button>
+        <button
+          v-if="!collageCapture"
           type="button"
           class="toolbox-button"
           :disabled="actionsDisabled || !pngSupported"
@@ -1120,6 +1172,7 @@ onUnmounted(() => {
           保存
         </button>
         <button
+          v-if="!collageCapture"
           type="button"
           class="toolbox-button is-primary"
           title="复制图片（Ctrl+C）"

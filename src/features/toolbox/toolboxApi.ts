@@ -36,7 +36,7 @@ export interface MonitorSnapshot {
   previewHeightPx: number
 }
 
-export type CapturePurpose = 'screenshot' | 'recording'
+export type CapturePurpose = 'screenshot' | 'recording' | 'collage'
 
 export interface CaptureSnapshot {
   sessionId: string
@@ -96,7 +96,7 @@ export type EditChange =
   | { kind: 'replace'; index: number; operation: Annotation }
   | { kind: 'undo' | 'redo' }
 
-export type ShortcutAction = 'captureRegion' | 'toggleAutoClicker'
+export type ShortcutAction = 'captureRegion' | 'toggleAutoClicker' | 'pinClipboard'
 
 export interface ShortcutBinding {
   actionId: ShortcutAction

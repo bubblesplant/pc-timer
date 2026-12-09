@@ -374,16 +374,25 @@ pub(crate) async fn image_output(
     {
         return Err(CommandError::invalid("首批图片输出仅支持 PNG。"));
     }
+    start_image_output(&window, owner, request.image, request.action)
+}
+
+pub(super) fn start_image_output(
+    window: &WebviewWindow,
+    image_owner: &str,
+    reference: ImageRef,
+    action: ImageAction,
+) -> Result<JobSnapshot, CommandError> {
     let app = window.app_handle();
-    let image = ImageTools::get(app)?.get_image(&request.image, owner)?;
+    let image = ImageTools::get(app)?.get_image(&reference, image_owner)?;
     let worker_app = app.clone();
-    let window_id = windows_io::owner_window(&window)?;
-    let kind = match request.action {
+    let window_id = windows_io::owner_window(window)?;
+    let kind = match action {
         ImageAction::CopyImage => JobKind::Copy,
         ImageAction::SaveImage => JobKind::Save,
     };
-    start_job(app, owner, kind, move |control| {
-        let path = match request.action {
+    start_job(app, window.label(), kind, move |control| {
+        let path = match action {
             ImageAction::CopyImage => None,
             ImageAction::SaveImage => Some(windows_io::choose_png_path(window_id)?),
         };
@@ -395,12 +404,12 @@ pub(crate) async fn image_output(
         verify_png(&png, image.dimensions())?;
         if let Some(path) = path {
             windows_io::save_png(&path, &png, || control.start_commit())?;
-            tools.images()?.mark_saved(&request.image);
+            tools.images()?.mark_saved(&reference);
         } else {
             windows_io::copy_image(window_id, &image, &png, || control.start_commit())?;
         }
         Ok(JobResult::Output {
-            action: request.action,
+            action,
             format: "png",
         })
     })

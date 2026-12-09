@@ -1,8 +1,10 @@
 mod annotate;
 mod assets;
+pub(crate) mod collage;
 mod jobs;
 mod ocr;
-mod pins;
+mod picture_import;
+pub(crate) mod pins;
 mod windows_io;
 
 use std::io::Cursor;
@@ -30,12 +32,6 @@ pub(crate) use jobs::{JobSnapshot, start_translation_job};
 pub(crate) use jobs::{image_output, job_cancel, job_get};
 pub(crate) use ocr::__tauri_command_name_ocr_start;
 pub(crate) use ocr::{__cmd__ocr_start, ocr_languages, ocr_start};
-pub(crate) use pins::{__cmd__pin_close, __cmd__pin_create, __cmd__pin_get, __cmd__pin_menu};
-pub(crate) use pins::{
-    __tauri_command_name_pin_close, __tauri_command_name_pin_create, __tauri_command_name_pin_get,
-    __tauri_command_name_pin_menu,
-};
-pub(crate) use pins::{pin_close, pin_create, pin_get, pin_menu};
 
 pub(crate) const MAX_IMAGE_SIDE: u32 = 16_384;
 pub(crate) const MAX_IMAGE_PIXELS: u64 = 20_000_000;

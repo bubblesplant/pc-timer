@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "collage",
+  "description": "拼图工作台只管理拼图素材、草稿与成品，可发起用于拼图的截图。",
+  "windows": ["collage"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-capture-begin",
+    "allow-image-read",
+    "allow-collage-close",
+    "allow-collage-get",
+    "allow-collage-import",
+    "allow-collage-save-draft",
+    "allow-collage-discard-draft",
+    "allow-collage-output"
+  ]
+}

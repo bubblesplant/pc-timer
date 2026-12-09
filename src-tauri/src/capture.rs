@@ -22,7 +22,7 @@ use tauri::{
 use crate::{
     app_update, compact,
     image_tools::{
-        ImageRef, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, grant_current_image, ocr_languages,
+        ImageRef, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, collage, grant_current_image, ocr_languages,
         release_image_owner, store_image,
     },
     toolbox_error::CommandError,
@@ -52,6 +52,7 @@ enum CapturePurpose {
     #[default]
     Screenshot,
     Recording,
+    Collage,
 }
 
 #[derive(Clone, Serialize, Debug)]
@@ -314,7 +315,7 @@ fn hide_own_windows(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
     Ok(())
 }
 
-fn cleanup_windows(app: &AppHandle, ended: CaptureSession) {
+fn cleanup_windows(app: &AppHandle, ended: CaptureSession, focus_collage: bool) {
     for label in &ended.overlay_labels {
         if let Some(window) = app.get_webview_window(label) {
             if window.destroy().is_err()
@@ -337,6 +338,9 @@ fn cleanup_windows(app: &AppHandle, ended: CaptureSession) {
     if let Err(error) = compact::resume_after_capture(app, ended.serial) {
         eprintln!("截图后未能恢复时区窗口：{error}");
     }
+    if focus_collage && let Err(error) = collage::focus_if_open(app) {
+        eprintln!("截图后未能恢复拼图工作台：{}", error.message);
+    }
     let manager = app.state::<CaptureManager>();
     if let Ok(mut registered) = registry(&manager)
         && registered.restoring == Some(ended.serial)
@@ -347,6 +351,7 @@ fn cleanup_windows(app: &AppHandle, ended: CaptureSession) {
 
 enum End {
     Finish(ImageRef),
+    FinishInCollage,
     Cancel,
     Fail(CommandError),
 }
@@ -360,12 +365,19 @@ fn end_session(
     let mut registered = registry(&manager)?;
     let end = action(check_serial(&mut registered, serial)?)?;
     let mut active = registered.active.take().ok_or_else(no_session)?;
+    let focus_collage = !registered.closing
+        && (active.snapshot.purpose == CapturePurpose::Collage
+            || matches!(end, End::FinishInCollage));
     active.live = None;
     active.snapshot.revision += 1;
     match end {
         End::Finish(image) => {
             active.snapshot.state = Phase::Finished;
             active.snapshot.image = Some(image);
+        }
+        End::FinishInCollage => {
+            active.snapshot.state = Phase::Finished;
+            active.snapshot.image = None;
         }
         End::Cancel => {
             active.snapshot.state = Phase::Cancelled;
@@ -389,7 +401,7 @@ fn end_session(
     }
     publish(app, &snapshot, &active.overlay_labels);
     let handle = app.clone();
-    app.run_on_main_thread(move || cleanup_windows(&handle, active))
+    app.run_on_main_thread(move || cleanup_windows(&handle, active, focus_collage))
         .map_err(|_| CommandError::unavailable("截图结束时窗口线程已退出。"))?;
     Ok(snapshot)
 }
@@ -632,8 +644,12 @@ pub(crate) fn capture_begin(
     window: WebviewWindow,
     request: BeginRequest,
 ) -> Result<CaptureSnapshot, CommandError> {
-    if window.label() != "main" {
-        return Err(CommandError::denied("只有设置主窗口可以开始截图。"));
+    let allowed = match request.purpose {
+        CapturePurpose::Collage => window.label() == "collage",
+        _ => window.label() == "main",
+    };
+    if !allowed {
+        return Err(CommandError::denied("当前窗口不能开始此截图。"));
     }
     if request.target.kind != "region" || request.delay_ms != 0 || request.include_cursor {
         return Err(CommandError::unavailable(
@@ -846,7 +862,7 @@ pub(crate) async fn capture_commit(
         let active = edit_active(&mut registered, &request.session_id)?;
         active.authorize(window.label(), false)?;
         active.expect(Phase::Selecting, request.expected_revision)?;
-        if active.snapshot.purpose != CapturePurpose::Screenshot {
+        if active.snapshot.purpose == CapturePurpose::Recording {
             return Err(CommandError::invalid("请使用当前选区准备录屏。"));
         }
         let selection = active
@@ -893,33 +909,72 @@ pub(crate) struct FinishRequest {
     session_id: String,
     expected_revision: u64,
     image: ImageRef,
+    #[serde(default)]
+    destination: FinishDestination,
+}
+
+#[derive(Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum FinishDestination {
+    #[default]
+    Workspace,
+    Collage,
 }
 
 #[tauri::command]
-pub(crate) fn capture_finish(
+pub(crate) async fn capture_finish(
     window: WebviewWindow,
     request: FinishRequest,
 ) -> Result<CaptureSnapshot, CommandError> {
-    let app = window.app_handle();
+    let app = window.app_handle().clone();
     let serial = {
         let manager = window.state::<CaptureManager>();
         let mut registered = registry(&manager)?;
-        edit_active(&mut registered, &request.session_id)?.serial
+        let active = edit_active(&mut registered, &request.session_id)?;
+        validate_finish(active, window.label(), &request)?;
+        active.serial
     };
-    end_session(app, serial, |active| {
-        active.authorize(window.label(), false)?;
-        active.expect(Phase::Editing, request.expected_revision)?;
-        if active
-            .snapshot
-            .image
-            .as_ref()
-            .is_none_or(|image| image.asset_id != request.image.asset_id)
-        {
-            return Err(CommandError::denied("这张图不属于当前截图会话。"));
-        }
-        grant_current_image(app, &request.image, window.label(), "main")?;
+    if request.destination == FinishDestination::Collage {
+        return async_runtime::spawn_blocking(move || {
+            collage::prepare_window(&app)?;
+            end_session(&app, serial, |active| {
+                validate_finish(active, window.label(), &request)?;
+                collage::save_from_owner(
+                    &app,
+                    window.label(),
+                    &request.image,
+                    collage::CollageSource::Capture,
+                    "区域截图".into(),
+                )?;
+                Ok(End::FinishInCollage)
+            })
+        })
+        .await
+        .map_err(|_| CommandError::unavailable("截图加入拼图的任务已退出。"))?;
+    }
+    end_session(&app, serial, |active| {
+        validate_finish(active, window.label(), &request)?;
+        grant_current_image(&app, &request.image, window.label(), "main")?;
         Ok(End::Finish(request.image))
     })
+}
+
+fn validate_finish(
+    active: &CaptureSession,
+    owner: &str,
+    request: &FinishRequest,
+) -> Result<(), CommandError> {
+    active.authorize(owner, false)?;
+    active.expect(Phase::Editing, request.expected_revision)?;
+    if active
+        .snapshot
+        .image
+        .as_ref()
+        .is_none_or(|image| image.asset_id != request.image.asset_id)
+    {
+        return Err(CommandError::denied("这张图不属于当前截图会话。"));
+    }
+    Ok(())
 }
 
 #[tauri::command]

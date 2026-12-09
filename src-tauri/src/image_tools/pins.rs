@@ -1,39 +1,96 @@
-use std::collections::HashMap;
+mod geometry;
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 use tauri::{
-    Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent, async_runtime,
+    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent, async_runtime,
 };
-use windows_sys::Win32::{
-    Foundation::{POINT, RECT},
-    UI::WindowsAndMessaging::{
-        AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, GetWindowRect, HMENU,
-        MF_SEPARATOR, MF_STRING, SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-        TrackPopupMenu,
-    },
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
 };
 
+use crate::capture::with_main;
+
+use super::collage::{CollageSource, add_from_owner};
+use super::jobs::{ImageAction, JobSnapshot, start_image_output};
 use super::{
-    CommandError, ImageRef, ImageTools, grant_image, ocr_languages, release_image_owner,
-    require_workspace,
+    CommandError, ImageRef, ImageTools, MAX_IMAGE_PIXELS, MAX_IMAGE_SIDE, grant_image,
+    ocr_languages, picture_import, release_image_owner, require_workspace, store_image, windows_io,
 };
+use geometry::{Bounds, cursor_position, fit_scale, initial_bounds, monitor_for, resize_pin};
 
 const MAX_PINS: usize = 12;
-const PIN_SHADOW_INSET: f64 = 18.0;
+const PIN_CHANGED: &str = "toolbox-pin-changed";
+const PINS_CHANGED: &str = "toolbox-pins-changed";
+const PIN_ERROR: &str = "toolbox-pin-error";
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct PinSnapshot {
+pub(crate) struct PinSnapshot {
     pin_id: String,
     revision: u64,
     image: ImageRef,
+    name: String,
     locked: bool,
+    always_on_top: bool,
+    hidden: bool,
+    click_through: bool,
+    opacity: u8,
+    scale: f64,
+    original_size: bool,
+}
+
+impl PinSnapshot {
+    fn image_size(&self) -> PhysicalSize<u32> {
+        PhysicalSize::new(self.image.width_px, self.image.height_px)
+    }
+
+    fn display_scale(&self) -> f64 {
+        if self.original_size { 1.0 } else { self.scale }
+    }
+
+    fn display_opacity(&self) -> u8 {
+        if self.original_size {
+            100
+        } else {
+            self.opacity
+        }
+    }
+
+    fn set_opacity(&mut self, opacity: i16) {
+        self.scale = self.display_scale();
+        self.opacity = opacity.clamp(10, 100) as u8;
+        self.original_size = false;
+    }
+
+    fn set_scale(&mut self, scale: f64) -> Result<(), CommandError> {
+        if self.locked {
+            return Err(CommandError::busy("请先解除锁定，再调整贴图大小。"));
+        }
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(CommandError::invalid("贴图缩放比例无效。"));
+        }
+        let longest = self.image.width_px.max(self.image.height_px);
+        let pixel_count = f64::from(self.image.width_px) * f64::from(self.image.height_px);
+        let max_scale = (f64::from(MAX_IMAGE_SIDE) / f64::from(longest))
+            .min((MAX_IMAGE_PIXELS as f64 / pixel_count).sqrt())
+            .min(8.0);
+        self.scale = scale.clamp(0.01, max_scale);
+        self.original_size = false;
+        Ok(())
+    }
 }
 
 struct Pin {
     creator: String,
     snapshot: PinSnapshot,
+    ready: bool,
+    controls_opening: bool,
 }
 
 #[derive(Default)]
@@ -55,12 +112,31 @@ impl Pins {
         self.entries.is_empty()
     }
 
-    fn reserve(&mut self, creator: &str, image: ImageRef) -> Result<PinSnapshot, CommandError> {
+    fn check_capacity(&self) -> Result<(), CommandError> {
         if self.entries.len() >= MAX_PINS {
             return Err(CommandError::limit(
-                "桌面贴图数量达到上限，请先关闭已有贴图。",
+                "桌面贴图数量已达 12 张，请先关闭已有贴图。",
             ));
         }
+        Ok(())
+    }
+
+    fn get(&self, label: &str) -> Result<&Pin, CommandError> {
+        self.entries.get(label).ok_or_else(closed_pin)
+    }
+
+    fn get_mut(&mut self, label: &str) -> Result<&mut Pin, CommandError> {
+        self.entries.get_mut(label).ok_or_else(closed_pin)
+    }
+
+    fn reserve(
+        &mut self,
+        creator: &str,
+        image: ImageRef,
+        name: String,
+        scale: f64,
+    ) -> Result<PinSnapshot, CommandError> {
+        self.check_capacity()?;
         self.next_id = self
             .next_id
             .checked_add(1)
@@ -69,13 +145,22 @@ impl Pins {
             pin_id: self.next_id.to_string(),
             revision: 1,
             image,
+            name,
             locked: false,
+            always_on_top: true,
+            hidden: false,
+            click_through: false,
+            opacity: 100,
+            scale,
+            original_size: false,
         };
         self.entries.insert(
             pin_label(&snapshot.pin_id),
             Pin {
                 creator: creator.to_string(),
                 snapshot: snapshot.clone(),
+                ready: false,
+                controls_opening: false,
             },
         );
         Ok(snapshot)
@@ -88,8 +173,159 @@ pub(super) fn release_window(tools: &ImageTools, label: &str) {
     }
 }
 
+fn closed_pin() -> CommandError {
+    CommandError::denied("此贴图已关闭。")
+}
+
 fn pin_label(id: &str) -> String {
     format!("pin-{id}")
+}
+
+fn controls_label(id: &str) -> String {
+    format!("pin-control-{id}")
+}
+
+fn require_main(window: &WebviewWindow) -> Result<(), CommandError> {
+    if window.label() != "main" {
+        return Err(CommandError::denied("只有工具箱主窗口可以管理桌面贴图。"));
+    }
+    Ok(())
+}
+
+fn emit_list_changed(app: &AppHandle) {
+    let _ = app.emit_to("main", PINS_CHANGED, ());
+}
+
+fn publish_pin(app: &AppHandle, snapshot: &PinSnapshot) {
+    let _ = app.emit_to(pin_label(&snapshot.pin_id), PIN_CHANGED, snapshot);
+    let _ = app.emit_to(controls_label(&snapshot.pin_id), PIN_CHANGED, snapshot);
+    emit_list_changed(app);
+}
+
+fn schedule_window_layout(app: &AppHandle, layout: impl FnOnce(&AppHandle) + Send + 'static) {
+    let app = app.clone();
+    // Windows can send one of the layout messages during a window operation. Run after it unwinds.
+    async_runtime::spawn(async move {
+        let pending = app.clone();
+        let _ = app.run_on_main_thread(move || layout(&pending));
+    });
+}
+
+fn build_pin(app: &AppHandle, snapshot: &PinSnapshot) -> Result<WebviewWindow, CommandError> {
+    let url = format!("/?window=pin&pinId={}", snapshot.pin_id);
+    WebviewWindowBuilder::new(
+        app,
+        pin_label(&snapshot.pin_id),
+        WebviewUrl::App(url.into()),
+    )
+    .title(&snapshot.name)
+    .decorations(false)
+    .shadow(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .minimizable(false)
+    .maximizable(false)
+    .focused(false)
+    .visible(false)
+    .min_inner_size(1.0, 1.0)
+    .build()
+    .map_err(|_| CommandError::io("无法创建桌面贴图窗口。"))
+}
+
+fn show_pin(window: &WebviewWindow, id: &str, bounds: Bounds) -> Result<(), CommandError> {
+    let app = window.app_handle().clone();
+    let label = window.label().to_string();
+    let release_app = app.clone();
+    let release_label = label.clone();
+    let controls = controls_label(id);
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            release_image_owner(&release_app, &release_label);
+            emit_list_changed(&release_app);
+            let controls = controls.clone();
+            schedule_window_layout(&release_app, move |app| {
+                if let Some(window) = app.get_webview_window(&controls) {
+                    let _ = window.destroy();
+                }
+            });
+        }
+    });
+    geometry::listen_to_layout(window, move || {
+        let label = label.clone();
+        schedule_window_layout(&app, move |app| {
+            if let Some(window) = app.get_webview_window(&label)
+                && let Ok(snapshot) = pin_snapshot(&window)
+                && !snapshot.hidden
+            {
+                let _ = resize_pin(
+                    &window,
+                    snapshot.image_size(),
+                    snapshot.display_scale(),
+                    false,
+                );
+            }
+        });
+    })?;
+    geometry::set_bounds(window, bounds)?;
+    window
+        .show()
+        .map_err(|_| CommandError::io("无法显示桌面贴图窗口。"))
+}
+
+async fn create_pin(
+    source: &WebviewWindow,
+    owner: &str,
+    image: ImageRef,
+    name: String,
+    preferred: Option<PhysicalPosition<i32>>,
+) -> Result<PinCreated, CommandError> {
+    let app = source.app_handle();
+    let (pin, window, bounds) = {
+        let _work = crate::app_update::begin_work(app)?;
+        let monitor = monitor_for(source, preferred);
+        let size = PhysicalSize::new(image.width_px, image.height_px);
+        // Read through the caller's asset permission before calculating dimensions or creating a window.
+        let tools = ImageTools::get(app)?;
+        tools.get_image(&image, owner)?;
+        let scale = fit_scale(size, monitor.as_ref()).min(1.0);
+        let existing_pins = tools.pins()?.entries.len();
+        let bounds = initial_bounds(source, monitor.as_ref(), size, scale, existing_pins)?;
+        let pin = tools.pins()?.reserve(source.label(), image, name, scale)?;
+        let label = pin_label(&pin.pin_id);
+        let result =
+            grant_image(app, &pin.image, owner, &label).and_then(|()| build_pin(app, &pin));
+        match result {
+            Ok(window) => (pin, window, bounds),
+            Err(error) => {
+                release_image_owner(app, &label);
+                return Err(error);
+            }
+        }
+    };
+    let label = pin_label(&pin.pin_id);
+    let new_window = window.clone();
+    let new_id = pin.pin_id.clone();
+    let result = with_main(app, move |app| {
+        show_pin(&new_window, &new_id, bounds)?;
+        ImageTools::get(app)?
+            .pins()?
+            .get_mut(new_window.label())?
+            .ready = true;
+        emit_list_changed(app);
+        Ok(())
+    })
+    .await;
+    if let Err(error) = result {
+        let _ = window.destroy();
+        release_image_owner(app, &label);
+        return Err(error);
+    }
+    Ok(PinCreated {
+        pin_id: pin.pin_id,
+        revision: pin.revision,
+    })
 }
 
 #[derive(Deserialize)]
@@ -110,115 +346,142 @@ pub(crate) struct PinCreated {
     revision: u64,
 }
 
-fn pin_window_size(
-    image: PhysicalSize<u32>,
-    work_area: Option<PhysicalSize<u32>>,
-    scale_factor: f64,
-) -> PhysicalSize<u32> {
-    let area = work_area.unwrap_or(PhysicalSize::new(u32::MAX, u32::MAX));
-    let width_limit = area.width.max(1);
-    let height_limit = area.height.max(1);
-    let fit = (f64::from(width_limit) / f64::from(image.width))
-        .min(f64::from(height_limit) / f64::from(image.height))
-        .min(1.0);
-    let shadow = 2 * (PIN_SHADOW_INSET * scale_factor).round() as u32;
-    let padded_edge = |edge, limit| {
-        ((f64::from(edge) * fit).round().max(1.0) as u32)
-            .saturating_add(shadow)
-            .min(limit)
-    };
-    PhysicalSize::new(
-        padded_edge(image.width, width_limit),
-        padded_edge(image.height, height_limit),
-    )
-}
-
-fn show_pin(
-    owner: &WebviewWindow,
-    label: &str,
-    snapshot: &PinSnapshot,
-) -> Result<(), CommandError> {
-    let app = owner.app_handle();
-    let monitor = owner
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| owner.primary_monitor().ok().flatten());
-    let area = monitor.as_ref().map(|monitor| monitor.work_area());
-    let scale_factor = monitor.as_ref().map_or_else(
-        || owner.scale_factor().unwrap_or(1.0),
-        |monitor| monitor.scale_factor(),
-    );
-    let size = pin_window_size(
-        PhysicalSize::new(snapshot.image.width_px, snapshot.image.height_px),
-        area.map(|area| area.size),
-        scale_factor,
-    );
-    let url = format!("/?window=pin&pinId={}", snapshot.pin_id);
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .title("桌面贴图")
-        .decorations(false)
-        .shadow(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .focused(false)
-        .visible(false)
-        .inner_size(
-            f64::from(size.width) / scale_factor,
-            f64::from(size.height) / scale_factor,
-        )
-        .center()
-        .build()
-        .map_err(|_| CommandError::io("无法创建桌面贴图窗口。"))?;
-    let release_app = app.clone();
-    let release_label = label.to_string();
-    window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
-            release_image_owner(&release_app, &release_label);
-        }
-    });
-    let shown = (|| {
-        if let Some(area) = area {
-            window.set_position(PhysicalPosition::new(
-                area.position.x + area.size.width.saturating_sub(size.width) as i32 / 2,
-                area.position.y + area.size.height.saturating_sub(size.height) as i32 / 2,
-            ))?;
-        }
-        window.set_size(size)?;
-        window.show()
-    })();
-    if shown.is_err() {
-        let _ = window.destroy();
-        return Err(CommandError::io("无法显示桌面贴图窗口。"));
-    }
-    Ok(())
-}
-
 #[tauri::command]
 pub(crate) async fn pin_create(
     window: WebviewWindow,
     request: PinCreateRequest,
 ) -> Result<PinCreated, CommandError> {
-    let owner = window.label();
-    require_workspace(owner)?;
-    let app = window.app_handle();
-    let _work = crate::app_update::begin_work(app)?;
+    require_workspace(window.label())?;
     let PinSource::Image { image } = request.source;
-    let tools = ImageTools::get(app)?;
-    let pin = tools.pins()?.reserve(owner, image)?;
-    let label = pin_label(&pin.pin_id);
-    let result =
-        grant_image(app, &pin.image, owner, &label).and_then(|()| show_pin(&window, &label, &pin));
-    if let Err(error) = result {
-        release_image_owner(app, &label);
-        return Err(error);
+    create_pin(&window, window.label(), image, "截图贴图".into(), None).await
+}
+
+async fn import_pixels(
+    window: &WebviewWindow,
+    pixels: RgbaImage,
+    name: String,
+    preferred: Option<PhysicalPosition<i32>>,
+) -> Result<PinCreated, CommandError> {
+    // An import only holds this temporary owner until its pin has acquired the asset.
+    let app = window.app_handle();
+    let owner = format!("{}-pin-import", window.label());
+    let image = store_image(app, pixels, std::slice::from_ref(&owner))?;
+    let result = create_pin(window, &owner, image.clone(), name, preferred).await;
+    super::release_image_owners(app, &image, &[owner]);
+    result
+}
+
+async fn import_clipboard(
+    window: &WebviewWindow,
+    preferred: Option<PhysicalPosition<i32>>,
+) -> Result<(), CommandError> {
+    ImageTools::get(window.app_handle())?
+        .pins()?
+        .check_capacity()?;
+    let window_id = windows_io::owner_window(window)?;
+    let pixels = async_runtime::spawn_blocking(move || picture_import::clipboard_image(window_id))
+        .await
+        .map_err(|_| CommandError::io("未能读取剪贴板图片。"))??;
+    import_pixels(window, pixels, "剪贴板贴图".into(), preferred).await?;
+    Ok(())
+}
+
+pub(crate) fn via_shortcut(app: &AppHandle) {
+    let app = app.clone();
+    let preferred = cursor_position();
+    async_runtime::spawn(async move {
+        if let Some(window) = app.get_webview_window("main")
+            && let Err(error) = import_clipboard(&window, preferred).await
+        {
+            let _ = app.emit_to("main", PIN_ERROR, error);
+        }
+    });
+}
+
+#[derive(Deserialize)]
+pub(crate) struct PinImportRequest {
+    source: ImportSource,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum ImportSource {
+    Clipboard,
+    Files,
+    Paths { paths: Vec<PathBuf> },
+}
+
+#[derive(Serialize)]
+struct PinImportFailure {
+    name: String,
+    message: String,
+}
+
+#[derive(Default, Serialize)]
+pub(crate) struct PinImportResult {
+    added: usize,
+    failed: Vec<PinImportFailure>,
+}
+
+#[tauri::command]
+pub(crate) async fn pin_import(
+    window: WebviewWindow,
+    request: PinImportRequest,
+) -> Result<PinImportResult, CommandError> {
+    require_main(&window)?;
+    let mut result = PinImportResult::default();
+    let paths = match request.source {
+        ImportSource::Clipboard => {
+            import_clipboard(&window, None).await?;
+            result.added = 1;
+            return Ok(result);
+        }
+        ImportSource::Files => {
+            let window_id = windows_io::owner_window(&window)?;
+            async_runtime::spawn_blocking(move || picture_import::choose_picture_paths(window_id))
+                .await
+                .map_err(|_| CommandError::io("未能打开图片选择窗口。"))??
+        }
+        ImportSource::Paths { paths } => paths,
+    };
+    for path in paths {
+        let name = picture_import::display_name(&path);
+        let imported = async {
+            ImageTools::get(window.app_handle())?
+                .pins()?
+                .check_capacity()?;
+            let pixels =
+                async_runtime::spawn_blocking(move || picture_import::decode_picture(&path))
+                    .await
+                    .map_err(|_| CommandError::io("未能读取图片文件。"))??;
+            import_pixels(&window, pixels, name.clone(), None).await
+        }
+        .await;
+        match imported {
+            Ok(_) => result.added += 1,
+            Err(error) => result.failed.push(PinImportFailure {
+                name,
+                message: error.message,
+            }),
+        }
     }
-    Ok(PinCreated {
-        pin_id: pin.pin_id,
-        revision: pin.revision,
-    })
+    Ok(result)
+}
+
+#[tauri::command]
+pub(crate) fn pin_list(window: WebviewWindow) -> Result<Vec<PinSnapshot>, CommandError> {
+    require_main(&window)?;
+    let tools = ImageTools::get(window.app_handle())?;
+    let pins = tools.pins()?;
+    let mut snapshots: Vec<_> = pins
+        .entries
+        .values()
+        .filter(|pin| pin.ready)
+        .map(|pin| pin.snapshot.clone())
+        .collect();
+    snapshots
+        .sort_by_key(|snapshot| std::cmp::Reverse(snapshot.pin_id.parse::<u64>().unwrap_or(0)));
+    Ok(snapshots)
 }
 
 #[derive(Deserialize)]
@@ -229,11 +492,7 @@ pub(crate) struct PinRequest {
 
 pub(super) fn pin_snapshot(window: &WebviewWindow) -> Result<PinSnapshot, CommandError> {
     let tools = ImageTools::get(window.app_handle())?;
-    let pins = tools.pins()?;
-    pins.entries
-        .get(window.label())
-        .map(|pin| pin.snapshot.clone())
-        .ok_or_else(|| CommandError::denied("此贴图已关闭。"))
+    Ok(tools.pins()?.get(window.label())?.snapshot.clone())
 }
 
 #[derive(Serialize)]
@@ -250,15 +509,20 @@ pub(crate) async fn pin_get(
     window: WebviewWindow,
     request: PinRequest,
 ) -> Result<PinDetails, CommandError> {
-    if window.label() != pin_label(&request.pin_id) {
+    let label = pin_label(&request.pin_id);
+    let controls = window.label() == controls_label(&request.pin_id);
+    if window.label() != label && !controls {
         return Err(CommandError::denied("当前窗口未绑定此贴图。"));
     }
-    let snapshot = pin_snapshot(&window)?;
     let app = window.app_handle().clone();
+    let snapshot = ImageTools::get(&app)?.pins()?.get(&label)?.snapshot.clone();
     async_runtime::spawn_blocking(move || {
-        let ocr_languages = ocr_languages(&app);
-        let ocr_unavailable = ocr_languages
-            .is_empty()
+        let ocr_languages = if controls {
+            Vec::new()
+        } else {
+            ocr_languages(&app)
+        };
+        let ocr_unavailable = (!controls && ocr_languages.is_empty())
             .then_some("缺少离线识字资源，请使用安装版或完整免安装包。");
         PinDetails {
             snapshot,
@@ -280,6 +544,342 @@ pub(super) fn authorize_image(
     Ok(())
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum PinUpdateAction {
+    SetLocked { value: bool },
+    SetHidden { value: bool },
+    SetAlwaysOnTop { value: bool },
+    SetClickThrough { value: bool },
+    SetOpacity { value: u8 },
+    ChangeOpacity { amount: i16 },
+    SetScale { value: f64 },
+    ScaleBy { factor: f64 },
+    FitToScreen,
+    ToggleOriginal,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PinUpdateRequest {
+    pin_id: String,
+    action: PinUpdateAction,
+}
+
+fn build_controls(app: &AppHandle, id: &str) -> Result<WebviewWindow, CommandError> {
+    let url = format!("/?window=pin&pinId={id}&controls=1");
+    let window = WebviewWindowBuilder::new(app, controls_label(id), WebviewUrl::App(url.into()))
+        .title("贴图穿透控制")
+        .decorations(false)
+        .shadow(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .minimizable(false)
+        .maximizable(false)
+        .focused(false)
+        .visible(false)
+        .min_inner_size(1.0, 1.0)
+        .build()
+        .map_err(|_| CommandError::io("无法创建贴图穿透控制条。"))?;
+    let app = app.clone();
+    let id = id.to_string();
+    window.on_window_event(move |event| {
+        let destroyed = matches!(event, WindowEvent::Destroyed);
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+        } else if !destroyed {
+            return;
+        }
+        let id = id.clone();
+        schedule_window_layout(&app, move |app| {
+            if !destroyed || app.get_webview_window(&controls_label(&id)).is_none() {
+                let _ = apply_pin_update(
+                    app,
+                    &id,
+                    PinUpdateAction::SetClickThrough { value: false },
+                    false,
+                );
+            }
+        });
+    });
+    Ok(window)
+}
+
+fn attach_controls_layout(controls: &WebviewWindow) -> Result<(), CommandError> {
+    let app = controls.app_handle().clone();
+    let label = controls.label().to_string();
+    geometry::listen_to_layout(controls, move || {
+        let label = label.clone();
+        schedule_window_layout(&app, move |app| {
+            if let Some(controls) = app.get_webview_window(&label) {
+                let _ = geometry::keep_controls_visible(&controls);
+            }
+        });
+    })
+}
+
+fn apply_pin_update(
+    app: &AppHandle,
+    id: &str,
+    action: PinUpdateAction,
+    cursor_anchor: bool,
+) -> Result<PinSnapshot, CommandError> {
+    let tools = ImageTools::get(app)?;
+    let label = pin_label(id);
+    let mut snapshot = tools.pins()?.get(&label)?.snapshot.clone();
+    let previous = snapshot.clone();
+    let window = app.get_webview_window(&label).ok_or_else(closed_pin)?;
+    let controls = app.get_webview_window(&controls_label(id));
+    match action {
+        PinUpdateAction::SetLocked { value } => snapshot.locked = value,
+        PinUpdateAction::SetHidden { value } if value != snapshot.hidden => {
+            let error = |_| CommandError::io("无法切换贴图的显示状态。");
+            let controls = controls.as_ref().filter(|_| snapshot.click_through);
+            if value {
+                if let Some(controls) = controls {
+                    controls.hide().map_err(error)?;
+                }
+                if let Err(failure) = window.hide() {
+                    if let Some(controls) = controls {
+                        let _ = controls.show();
+                    }
+                    return Err(error(failure));
+                }
+            } else {
+                resize_pin(
+                    &window,
+                    snapshot.image_size(),
+                    snapshot.display_scale(),
+                    false,
+                )?;
+                if let Some(controls) = controls {
+                    geometry::keep_controls_visible(controls)?;
+                    controls.show().map_err(error)?;
+                }
+                if let Err(failure) = window.show() {
+                    if let Some(controls) = controls {
+                        let _ = controls.hide();
+                    }
+                    return Err(error(failure));
+                }
+            }
+            snapshot.hidden = value;
+        }
+        PinUpdateAction::SetAlwaysOnTop { value } => {
+            window
+                .set_always_on_top(value)
+                .map_err(|_| CommandError::io("无法调整贴图置顶状态。"))?;
+            snapshot.always_on_top = value;
+        }
+        PinUpdateAction::SetClickThrough { value } if value != snapshot.click_through => {
+            if value {
+                let controls = controls
+                    .as_ref()
+                    .ok_or_else(|| CommandError::io("找不到贴图穿透控制条。"))?;
+                attach_controls_layout(controls)?;
+                geometry::place_controls(&window, controls)?;
+                if !snapshot.hidden {
+                    controls
+                        .show()
+                        .map_err(|_| CommandError::io("无法显示贴图穿透控制条。"))?;
+                }
+            }
+            window
+                .set_ignore_cursor_events(value)
+                .map_err(|_| CommandError::io("无法切换鼠标穿透。"))?;
+            snapshot.click_through = value;
+        }
+        PinUpdateAction::SetOpacity { value } => snapshot.set_opacity(i16::from(value)),
+        PinUpdateAction::ChangeOpacity { amount } => {
+            snapshot.set_opacity(i16::from(snapshot.display_opacity()).saturating_add(amount));
+        }
+        PinUpdateAction::SetScale { value } => snapshot.set_scale(value)?,
+        PinUpdateAction::ScaleBy { factor } => {
+            snapshot.set_scale(snapshot.display_scale() * factor)?
+        }
+        PinUpdateAction::FitToScreen => {
+            let monitor = monitor_for(&window, None);
+            snapshot.set_scale(fit_scale(snapshot.image_size(), monitor.as_ref()).min(1.0))?;
+        }
+        PinUpdateAction::ToggleOriginal if !snapshot.locked => {
+            snapshot.original_size = !snapshot.original_size
+        }
+        _ => {}
+    }
+    if snapshot == previous {
+        return Ok(snapshot);
+    }
+    if snapshot.display_scale() != previous.display_scale() {
+        resize_pin(
+            &window,
+            snapshot.image_size(),
+            snapshot.display_scale(),
+            cursor_anchor,
+        )?;
+    }
+    snapshot.revision += 1;
+    tools.pins()?.get_mut(&label)?.snapshot = snapshot.clone();
+    publish_pin(app, &snapshot);
+    if previous.click_through
+        && !snapshot.click_through
+        && let Some(controls) = controls
+    {
+        let _ = controls.destroy();
+    }
+    Ok(snapshot)
+}
+
+async fn change_pin(
+    app: &AppHandle,
+    id: &str,
+    action: PinUpdateAction,
+    cursor_anchor: bool,
+) -> Result<PinSnapshot, CommandError> {
+    let label = pin_label(id);
+    let opening = if let PinUpdateAction::SetClickThrough { value } = action {
+        let tools = ImageTools::get(app)?;
+        let mut pins = tools.pins()?;
+        let pin = pins.get_mut(&label)?;
+        if pin.controls_opening {
+            return Err(CommandError::busy("正在准备贴图穿透控制条。"));
+        }
+        pin.controls_opening = value && !pin.snapshot.click_through;
+        pin.controls_opening
+    } else {
+        false
+    };
+    let controls = if opening {
+        build_controls(app, id).map(Some)
+    } else {
+        Ok(None)
+    };
+    let result = match &controls {
+        Ok(_) => {
+            let id = id.to_string();
+            with_main(app, move |app| {
+                apply_pin_update(app, &id, action, cursor_anchor)
+            })
+            .await
+        }
+        Err(error) => Err(error.clone()),
+    };
+    if opening {
+        if result.is_err()
+            && let Ok(Some(controls)) = controls
+        {
+            let _ = controls.destroy();
+        }
+        if let Ok(tools) = ImageTools::get(app)
+            && let Ok(mut pins) = tools.pins()
+            && let Ok(pin) = pins.get_mut(&label)
+        {
+            pin.controls_opening = false;
+        }
+    }
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn pin_update(
+    window: WebviewWindow,
+    request: PinUpdateRequest,
+) -> Result<PinSnapshot, CommandError> {
+    let caller = window.label();
+    let from_pin = caller == pin_label(&request.pin_id);
+    if caller != "main"
+        && !from_pin
+        && !(caller == controls_label(&request.pin_id)
+            && matches!(
+                request.action,
+                PinUpdateAction::SetClickThrough { value: false }
+            ))
+    {
+        return Err(CommandError::denied("当前窗口不能调整此贴图。"));
+    }
+    let cursor_anchor = from_pin && matches!(request.action, PinUpdateAction::ScaleBy { .. });
+    change_pin(
+        window.app_handle(),
+        &request.pin_id,
+        request.action,
+        cursor_anchor,
+    )
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn pin_drag(window: WebviewWindow) -> Result<(), CommandError> {
+    let owner = window.clone();
+    with_main(window.app_handle(), move |app| {
+        let tools = ImageTools::get(app)?;
+        let allowed = {
+            let pins = tools.pins()?;
+            if let Some(id) = owner.label().strip_prefix("pin-control-") {
+                let snapshot = &pins.get(&pin_label(id))?.snapshot;
+                snapshot.click_through && !snapshot.hidden
+            } else {
+                let snapshot = &pins.get(owner.label())?.snapshot;
+                !snapshot.locked && !snapshot.click_through && !snapshot.hidden
+            }
+        };
+        if !allowed {
+            return Err(CommandError::denied("当前贴图状态不允许拖动此窗口。"));
+        }
+        owner
+            .start_dragging()
+            .map_err(|_| CommandError::io("无法移动贴图窗口。"))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum ManageAction {
+    Copy,
+    Save,
+    CopyAndClose,
+    AddToCollage,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PinManageRequest {
+    pin_id: String,
+    action: ManageAction,
+}
+
+#[tauri::command]
+pub(crate) async fn pin_manage(
+    window: WebviewWindow,
+    request: PinManageRequest,
+) -> Result<Option<JobSnapshot>, CommandError> {
+    require_main(&window)?;
+    let app = window.app_handle();
+    let owner = pin_label(&request.pin_id);
+    let snapshot = ImageTools::get(app)?.pins()?.get(&owner)?.snapshot.clone();
+    match request.action {
+        ManageAction::AddToCollage => {
+            add_from_owner(
+                app,
+                &owner,
+                snapshot.image,
+                CollageSource::Pin,
+                snapshot.name,
+            )
+            .await?;
+            Ok(None)
+        }
+        action => {
+            let output = match action {
+                ManageAction::Save => ImageAction::SaveImage,
+                _ => ImageAction::CopyImage,
+            };
+            start_image_output(&window, &owner, snapshot.image, output).map(Some)
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PinMenuRequest {
@@ -297,23 +897,61 @@ pub(crate) enum PinMenuAction {
     ToggleText,
     CopySelectedText,
     CopyAllText,
+    AddToCollage,
     Close,
 }
 
 enum PinMenuSelection {
     Action(PinMenuAction),
-    ToggleLock,
+    Update(PinUpdateAction),
 }
 
 #[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 pub(crate) struct PinMenuResult {
     action: Option<PinMenuAction>,
-    revision: u64,
-    locked: bool,
+    #[serde(flatten)]
+    snapshot: PinSnapshot,
 }
 
 struct PopupMenu(HMENU);
+
+impl PopupMenu {
+    fn new() -> Result<Self, CommandError> {
+        let menu = unsafe { CreatePopupMenu() };
+        if menu.is_null() {
+            return Err(CommandError::io("无法创建贴图菜单。"));
+        }
+        Ok(Self(menu))
+    }
+
+    fn append(&self, id: usize, flags: u32, text: &str) -> Result<(), CommandError> {
+        let label: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        if unsafe { AppendMenuW(self.0, flags, id, label.as_ptr()) } == 0 {
+            return Err(CommandError::io("无法创建贴图菜单项目。"));
+        }
+        Ok(())
+    }
+
+    fn item(&self, id: usize, text: &str) -> Result<(), CommandError> {
+        self.append(id, MF_STRING, text)
+    }
+
+    fn separator(&self) -> Result<(), CommandError> {
+        self.append(0, MF_SEPARATOR, "")
+    }
+
+    fn submenu(&self, menu: Self, name: &str, enabled: bool) -> Result<(), CommandError> {
+        let flags = if enabled {
+            MF_POPUP
+        } else {
+            MF_POPUP | MF_GRAYED
+        };
+        self.append(menu.0 as usize, flags, name)?;
+        // A registered submenu is destroyed recursively by the root menu.
+        std::mem::forget(menu);
+        Ok(())
+    }
+}
 
 impl Drop for PopupMenu {
     fn drop(&mut self) {
@@ -324,86 +962,131 @@ impl Drop for PopupMenu {
 fn show_menu(
     window: &WebviewWindow,
     request: &PinMenuRequest,
-    locked: bool,
+    pin: &PinSnapshot,
 ) -> Result<Option<PinMenuSelection>, CommandError> {
-    let handle = window
+    use PinMenuAction::*;
+    use PinMenuSelection::*;
+    use PinUpdateAction::*;
+
+    let hwnd = window
         .hwnd()
         .map_err(|_| CommandError::io("无法访问贴图窗口。"))?
         .0;
-    let mut position = POINT::default();
-    if !request.near_cursor || unsafe { GetCursorPos(&mut position) } == 0 {
-        let mut bounds = RECT::default();
-        if unsafe { GetWindowRect(handle, &mut bounds) } == 0 {
-            return Err(CommandError::io("无法定位贴图菜单。"));
-        }
-        position.x = bounds.left + (bounds.right - bounds.left) / 2;
-        position.y = bounds.top + (bounds.bottom - bounds.top) / 2;
-    }
-    let menu = unsafe { CreatePopupMenu() };
-    if menu.is_null() {
-        return Err(CommandError::io("无法创建贴图菜单。"));
-    }
-    let menu = PopupMenu(menu);
-    let append = |id, text: &str| {
-        let label: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe { AppendMenuW(menu.0, MF_STRING, id, label.as_ptr()) != 0 }
+    let position = match request.near_cursor.then(cursor_position).flatten() {
+        Some(position) => position,
+        None => Bounds::for_window(window)?.center(),
     };
-    let separator = || unsafe { AppendMenuW(menu.0, MF_SEPARATOR, 0, std::ptr::null()) != 0 };
-    if !append(1, "复制图片")
-        || !append(2, "保存 PNG…")
-        || !append(3, "复制并关闭")
-        || !separator()
-        || (request.has_text_selection && !append(8, "复制选中文字\tCtrl+C"))
-        || !append(5, "复制全文\tShift+C")
-        || !append(
-            4,
-            if request.text_selectable {
-                "关闭文字选取\tE"
-            } else {
-                "启用文字选取\tE"
-            },
-        )
-        || !separator()
-        || !append(
-            6,
-            if locked {
-                "解除锁定"
-            } else {
-                "锁定贴图"
-            },
-        )
-        || !append(
-            7,
-            if locked {
-                "关闭贴图"
-            } else {
-                "关闭贴图\tEsc"
-            },
-        )
-    {
-        return Err(CommandError::io("无法创建贴图菜单项目。"));
+    let menu = PopupMenu::new()?;
+    menu.item(1, "复制图片")?;
+    menu.item(2, "保存 PNG…")?;
+    menu.item(3, "复制并关闭")?;
+    menu.item(9, "加入拼图\tAlt+D")?;
+    menu.separator()?;
+    if request.has_text_selection {
+        menu.item(8, "复制选中文字\tCtrl+C")?;
     }
+    menu.item(5, "复制全文\tShift+C")?;
+    menu.item(
+        4,
+        if request.text_selectable {
+            "关闭文字选取\tE"
+        } else {
+            "启用文字选取\tE"
+        },
+    )?;
+    menu.separator()?;
+    menu.item(
+        6,
+        if pin.locked {
+            "解除锁定"
+        } else {
+            "锁定贴图"
+        },
+    )?;
+    menu.item(
+        10,
+        if pin.always_on_top {
+            "取消置顶"
+        } else {
+            "置顶贴图"
+        },
+    )?;
+
+    let scale = PopupMenu::new()?;
+    scale.item(11, "适应屏幕")?;
+    scale.item(12, "50%")?;
+    scale.item(13, "100%")?;
+    scale.item(14, "200%")?;
+    menu.submenu(
+        scale,
+        &format!("缩放 · {:.0}%", pin.display_scale() * 100.0),
+        !pin.locked,
+    )?;
+
+    let opacity = PopupMenu::new()?;
+    opacity.item(15, "降低 5%")?;
+    opacity.item(16, "提高 5%")?;
+    opacity.item(17, "恢复 100%")?;
+    menu.submenu(
+        opacity,
+        &format!("不透明度 · {}%", pin.display_opacity()),
+        true,
+    )?;
+
+    menu.item(
+        18,
+        if pin.click_through {
+            "退出鼠标穿透"
+        } else {
+            "开启鼠标穿透"
+        },
+    )?;
+    menu.item(19, "隐藏贴图")?;
+    menu.item(
+        7,
+        if pin.locked {
+            "关闭贴图"
+        } else {
+            "关闭贴图\tEsc"
+        },
+    )?;
+
     let selected = unsafe {
-        SetForegroundWindow(handle);
+        SetForegroundWindow(hwnd);
         TrackPopupMenu(
             menu.0,
             TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
             position.x,
             position.y,
             0,
-            handle,
+            hwnd,
             std::ptr::null(),
         )
     };
     Ok(match selected {
-        1 => Some(PinMenuSelection::Action(PinMenuAction::CopyImage)),
-        2 => Some(PinMenuSelection::Action(PinMenuAction::SaveImage)),
-        3 => Some(PinMenuSelection::Action(PinMenuAction::CopyAndClose)),
-        4 => Some(PinMenuSelection::Action(PinMenuAction::ToggleText)),
-        5 => Some(PinMenuSelection::Action(PinMenuAction::CopyAllText)),
-        6 => Some(PinMenuSelection::ToggleLock),
-        7 => Some(PinMenuSelection::Action(PinMenuAction::Close)),
-        8 => Some(PinMenuSelection::Action(PinMenuAction::CopySelectedText)),
+        1 => Some(Action(CopyImage)),
+        2 => Some(Action(SaveImage)),
+        3 => Some(Action(CopyAndClose)),
+        4 => Some(Action(ToggleText)),
+        5 => Some(Action(CopyAllText)),
+        6 => Some(Update(SetLocked { value: !pin.locked })),
+        7 => Some(Action(Close)),
+        8 => Some(Action(CopySelectedText)),
+        9 => Some(Action(AddToCollage)),
+        10 => Some(Update(SetAlwaysOnTop {
+            value: !pin.always_on_top,
+        })),
+        11 => Some(Update(FitToScreen)),
+        12 => Some(Update(SetScale { value: 0.5 })),
+        13 => Some(Update(SetScale { value: 1.0 })),
+        14 => Some(Update(SetScale { value: 2.0 })),
+        15 => Some(Update(ChangeOpacity { amount: -5 })),
+        16 => Some(Update(ChangeOpacity { amount: 5 })),
+        17 => Some(Update(SetOpacity { value: 100 })),
+        18 => Some(Update(SetClickThrough {
+            value: !pin.click_through,
+        })),
+        19 => Some(Update(SetHidden { value: true })),
         _ => None,
     })
 }
@@ -414,45 +1097,26 @@ pub(crate) async fn pin_menu(
     request: PinMenuRequest,
 ) -> Result<PinMenuResult, CommandError> {
     let app = window.app_handle();
-    let label = window.label().to_string();
-    crate::capture::with_main(app, move |app| {
-        let tools = ImageTools::get(app)?;
-        let unavailable = || CommandError::denied("当前窗口未绑定有效贴图。");
-        let locked = tools
-            .pins()?
-            .entries
-            .get(&label)
-            .ok_or_else(unavailable)?
-            .snapshot
-            .locked;
-        let window = app
-            .get_webview_window(&label)
-            .ok_or_else(|| CommandError::denied("此贴图已关闭。"))?;
-        let selected = show_menu(&window, &request, locked)?;
-        let mut pins = tools.pins()?;
-        let snapshot = &mut pins
-            .entries
-            .get_mut(&label)
-            .ok_or_else(unavailable)?
-            .snapshot;
-        let action = match selected {
-            Some(PinMenuSelection::ToggleLock) => {
-                if snapshot.locked == locked {
-                    snapshot.locked = !locked;
-                    snapshot.revision += 1;
-                }
-                None
-            }
-            Some(PinMenuSelection::Action(action)) => Some(action),
-            None => None,
-        };
-        Ok(PinMenuResult {
-            action,
-            revision: snapshot.revision,
-            locked: snapshot.locked,
-        })
-    })
-    .await
+    let snapshot = pin_snapshot(&window)?;
+    let pin = snapshot.clone();
+    let owner = window.clone();
+    let selected = with_main(app, move |_| show_menu(&owner, &request, &pin)).await?;
+    match selected {
+        Some(PinMenuSelection::Update(action)) => {
+            let snapshot = change_pin(app, &snapshot.pin_id, action, false).await?;
+            Ok(PinMenuResult {
+                action: None,
+                snapshot,
+            })
+        }
+        action => Ok(PinMenuResult {
+            action: match action {
+                Some(PinMenuSelection::Action(action)) => Some(action),
+                _ => None,
+            },
+            snapshot: pin_snapshot(&window)?,
+        }),
+    }
 }
 
 #[derive(Serialize)]
@@ -468,66 +1132,29 @@ pub(crate) async fn pin_close(
     let label = pin_label(&request.pin_id);
     let app = window.app_handle();
     let tools = ImageTools::get(app)?;
-    let authorized = {
-        let pins = tools.pins()?;
-        window.label() == label
-            || window.label() == "main"
-            || pins
-                .entries
-                .get(&label)
-                .is_some_and(|pin| pin.creator == window.label())
-    };
+    let authorized = window.label() == label
+        || window.label() == "main"
+        || tools
+            .pins()?
+            .entries
+            .get(&label)
+            .is_some_and(|pin| pin.creator == window.label());
     if !authorized {
         return Err(CommandError::denied("当前窗口不能关闭此贴图。"));
     }
-    let Some(pin_window) = app.get_webview_window(&label) else {
-        return Ok(PinClosed { closed: false });
-    };
-    pin_window
-        .destroy()
-        .map_err(|_| CommandError::io("Windows 未能关闭贴图窗口。"))?;
-    release_image_owner(app, &label);
-    Ok(PinClosed { closed: true })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn adds_shadow_without_resizing_a_pin_at_fractional_dpi() {
-        let area = Some(PhysicalSize::new(1920, 1040));
-        assert_eq!(
-            pin_window_size(PhysicalSize::new(1200, 800), area, 1.25),
-            PhysicalSize::new(1246, 846),
-        );
-        assert_eq!(
-            pin_window_size(PhysicalSize::new(32, 24), area, 1.25),
-            PhysicalSize::new(78, 70),
-        );
-    }
-
-    #[test]
-    fn uses_remaining_space_for_shadow_when_the_pin_almost_fills_the_screen() {
-        assert_eq!(
-            pin_window_size(
-                PhysicalSize::new(1900, 1020),
-                Some(PhysicalSize::new(1920, 1040)),
-                1.0,
-            ),
-            PhysicalSize::new(1920, 1040),
-        );
-    }
-
-    #[test]
-    fn fits_oversized_pins_to_the_work_area() {
-        assert_eq!(
-            pin_window_size(
-                PhysicalSize::new(3840, 1600),
-                Some(PhysicalSize::new(1920, 1040)),
-                1.0,
-            ),
-            PhysicalSize::new(1920, 836),
-        );
-    }
+    with_main(app, move |app| {
+        if !ImageTools::get(app)?.pins()?.entries.contains_key(&label) {
+            return Ok(PinClosed { closed: false });
+        }
+        let Some(window) = app.get_webview_window(&label) else {
+            return Ok(PinClosed { closed: false });
+        };
+        window
+            .destroy()
+            .map_err(|_| CommandError::io("Windows 未能关闭贴图窗口。"))?;
+        release_image_owner(app, &label);
+        emit_list_changed(app);
+        Ok(PinClosed { closed: true })
+    })
+    .await
 }
