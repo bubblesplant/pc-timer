@@ -1,5 +1,5 @@
 :root {
-  font-family: 'Segoe UI Variable', 'Microsoft YaHei UI', sans-serif;
+  font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', sans-serif;
   background: var(--paper);
   line-height: 1.5;
   font-synthesis: none;
@@ -25,9 +25,13 @@
   --warning-ink: #903d35;
   --shadow: #35233c3d;
   --scrim: #20182f80;
-  --sidebar-art-blend: normal;
   --clock-surface: #7544a6;
   --clock-signal: #9af5ce;
+  --toolbox-surface: var(--paper);
+  --toolbox-card: var(--paper-bright);
+  --toolbox-divider: var(--paper-edge);
+  --toolbox-ink: var(--ink);
+  --toolbox-nav-ink: var(--muted-ink);
 
   --control-edge: color-mix(in srgb, var(--paper-edge), var(--ink) 46%);
   --hover-surface: color-mix(in srgb, var(--paper), var(--bookmark) 52%);
@@ -59,9 +63,13 @@
   --primary-ink: #236653;
   --bookmark: #dbefe5;
   --selection: #3fae8d;
-  --sidebar-art-blend: soft-light;
   --clock-surface: #286653;
   --clock-signal: #b0f5cb;
+  --toolbox-surface: #f1f8f5;
+  --toolbox-card: #fff;
+  --toolbox-divider: #e0e7e7;
+  --toolbox-ink: #1c1c21;
+  --toolbox-nav-ink: #4b4b53;
 }
 
 :root[data-theme='blue'],
@@ -75,7 +83,6 @@
   --primary-ink: #2e56a3;
   --bookmark: #dce9fc;
   --selection: #5f8dea;
-  --sidebar-art-blend: soft-light;
   --clock-surface: #31589d;
   --clock-signal: #a7edec;
 }
@@ -113,7 +120,6 @@
   --warning-ink: #ffa99e;
   --shadow: #0008;
   --scrim: #000a;
-  --sidebar-art-blend: soft-light;
   --clock-surface: #473460;
   --clock-signal: #e5c5ff;
 }

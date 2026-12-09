@@ -97,20 +97,23 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
   position: relative;
   z-index: 1;
   display: grid;
+  min-height: var(--toolbox-header-height);
   flex: none;
   grid-template-columns: minmax(0, 1fr) auto auto;
-  gap: 6px 8px;
+  column-gap: 8px;
   align-items: center;
-  padding: 6px clamp(10px, 1vw, 14px) 8px var(--workspace-gutter);
+  margin-block-end: 14px;
+  padding-inline-start: var(--workspace-gutter);
   user-select: none;
 }
 
 .toolbox-titlebar h1 {
   grid-area: 1 / 1;
-  font-size: clamp(24px, 3.25vw, 34px);
-  font-weight: 780;
-  line-height: 1.2;
-  letter-spacing: 0.035em;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .titlebar-update {
@@ -120,30 +123,31 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
 .titlebar-controls {
   display: flex;
   grid-area: 1 / 3;
-  gap: 2px;
-  align-items: center;
 }
 
 .titlebar-control {
   display: inline-flex;
-  width: 34px;
-  height: 34px;
+  width: 46px;
+  height: var(--toolbox-header-height);
   align-items: center;
   justify-content: center;
   padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
+  border: 0;
   background: transparent;
-  color: var(--ink);
+  color: var(--toolbox-ink);
 }
 
 .titlebar-control svg {
-  width: 16px;
-  height: 16px;
+  width: 17px;
+  height: 17px;
 }
 
 .titlebar-control:hover {
-  background: var(--bookmark);
+  background: var(--toolbox-divider);
+}
+
+.titlebar-control:focus-visible {
+  outline-offset: -3px;
 }
 
 .titlebar-close:hover {
@@ -159,6 +163,7 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
   .titlebar-update {
     grid-area: 2 / 1 / auto / -1;
     justify-self: end;
+    margin-inline-end: 10px;
   }
 
   .titlebar-controls {

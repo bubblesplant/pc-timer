@@ -206,6 +206,7 @@ onUnmounted(() => {
   <div v-else class="toolbox-shell" :class="{ 'is-desktop': desktop }">
     <ToolboxSidebar
       :page="page"
+      :desktop="desktop"
       :running="running"
       :mouse-macro-active="mouseMacroActive"
       @change="page = $event"

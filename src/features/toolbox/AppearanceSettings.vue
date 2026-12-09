@@ -160,9 +160,9 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
   height: 46px;
   grid-template-columns: 27% minmax(0, 1fr);
   overflow: hidden;
-  border: 1px solid var(--paper-edge);
+  border: 1px solid var(--toolbox-divider);
   border-radius: 5px;
-  background: var(--paper);
+  background: var(--toolbox-surface);
 }
 
 .appearance-preview-nav {
@@ -170,8 +170,7 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
   justify-items: center;
   align-content: center;
   gap: 3px;
-  border-inline-end: 1px solid var(--paper-edge);
-  background: var(--paper-recessed);
+  border-inline-end: 1px solid var(--toolbox-divider);
 }
 
 .appearance-preview-nav::before,
@@ -184,7 +183,9 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
 }
 
 .appearance-preview-nav::before {
-  background: var(--accent-fill);
+  height: 6px;
+  border: 1px solid var(--toolbox-divider);
+  background: var(--toolbox-card);
 }
 
 .appearance-preview-panel {
@@ -205,9 +206,9 @@ onUnmounted(() => window.removeEventListener('focus', refresh))
 
 .appearance-preview-panel::after {
   width: 100%;
-  border: 1px solid var(--paper-edge);
+  border: 1px solid var(--toolbox-divider);
   border-radius: 3px;
-  background: var(--paper-bright);
+  background: var(--toolbox-card);
 }
 
 .appearance-theme-label {

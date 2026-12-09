@@ -12,7 +12,8 @@ export const appearanceThemes = [
 export type AppearanceTheme = (typeof appearanceThemes)[number]['id']
 
 const preferenceKey = 'pc-timer.theme'
-const theme = ref<AppearanceTheme>('paper')
+const defaultTheme: AppearanceTheme = 'mint'
+const theme = ref<AppearanceTheme>(defaultTheme)
 export const appearanceTheme = readonly(theme)
 
 function applyTheme(next: AppearanceTheme) {
@@ -22,7 +23,7 @@ function applyTheme(next: AppearanceTheme) {
 
 function restoreTheme() {
   const saved = readPreference(preferenceKey)
-  applyTheme(appearanceThemes.find(({ id }) => id === saved)?.id ?? 'paper')
+  applyTheme(appearanceThemes.find(({ id }) => id === saved)?.id ?? defaultTheme)
 }
 
 export function initializeAppearance() {
