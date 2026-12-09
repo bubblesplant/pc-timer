@@ -91,12 +91,12 @@ defineExpose({ isButtonFocused, focusButton })
   font-weight: 650;
   border-radius: 8px;
   white-space: nowrap;
-  border: 1px solid #c7d6ee;
-  color: #214ab0;
-  background: #f7faff;
+  border: 1px solid var(--paper-edge);
+  color: var(--primary-ink);
+  background: var(--paper-bright);
 }
 
 .collapse-button:hover:not(:disabled) {
-  background: #e5eeff;
+  background: var(--hover-surface);
 }
 </style>

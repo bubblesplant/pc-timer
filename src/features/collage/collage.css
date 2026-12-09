@@ -3,14 +3,6 @@ body:has(.collage-workbench) {
 }
 
 .collage-workbench {
-  --paper: #f1f5fb;
-  --paper-bright: #fcfdff;
-  --paper-edge: #d6e0ee;
-  --ink: #243452;
-  --muted-ink: #566986;
-  --primary-ink: #284eae;
-  --selection: #315dde;
-  --collage-field-line: #c5d3e8;
   --collage-checker: conic-gradient(#e1e8f2 25%, #fff 0 50%, #e1e8f2 0 75%, #fff 0);
   position: relative;
   display: grid;
@@ -44,19 +36,19 @@ body:has(.collage-workbench) {
 }
 
 .collage-workbench .toolbox-button:hover:not(:disabled) {
-  border-color: #a9bce0;
-  background: #eaf1fd;
+  border-color: var(--active-edge);
+  background: var(--hover-surface);
 }
 
 .collage-workbench .collage-emphasis {
-  border-color: #345fc0;
-  background: #345fc0;
-  color: #fff;
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
 }
 
 .collage-workbench .collage-emphasis:hover:not(:disabled) {
-  border-color: #254ca7;
-  background: #254ca7;
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
 }
 
 .collage-icon-button {
@@ -81,7 +73,7 @@ body:has(.collage-workbench) {
 
 .collage-icon-button:hover:not(:disabled) {
   border-color: var(--paper-edge);
-  background: #e9f0fc;
+  background: var(--hover-surface);
   color: var(--primary-ink);
 }
 
@@ -206,12 +198,12 @@ body:has(.collage-workbench) {
 }
 
 .collage-asset-button:hover:not(:disabled) {
-  background: #f0f5fd;
+  background: var(--hover-surface);
 }
 
 .collage-asset-button[aria-pressed='true'] {
-  border-color: #a6bdef;
-  background: #e6efff;
+  border-color: var(--active-edge);
+  background: var(--bookmark);
 }
 
 .collage-asset-button:focus-visible {
@@ -265,7 +257,7 @@ body:has(.collage-workbench) {
 .collage-asset-grip {
   width: 12px;
   height: 14px;
-  color: #7c90ae;
+  color: var(--muted-ink);
   cursor: grab;
 }
 
@@ -275,7 +267,7 @@ body:has(.collage-workbench) {
   padding: 2px;
   border: 1px solid var(--paper-edge);
   border-radius: 7px;
-  background: #f0f4fb;
+  background: var(--paper-recessed);
 }
 
 .collage-segmented button {
@@ -292,12 +284,12 @@ body:has(.collage-workbench) {
 }
 
 .collage-segmented button:hover:not(:disabled) {
-  background: #e3ecfb;
+  background: var(--hover-surface);
 }
 
 .collage-segmented button[aria-pressed='true'] {
-  border-color: #c6d7f5;
-  background: #fff;
+  border-color: var(--active-edge);
+  background: var(--paper-bright);
   color: var(--primary-ink);
   font-weight: 700;
 }
@@ -314,8 +306,8 @@ body:has(.collage-workbench) {
   overflow: auto;
   overscroll-behavior: contain;
   background:
-    radial-gradient(circle, #becfe4 0.8px, transparent 0.8px) 3px 3px / 13px 13px,
-    linear-gradient(150deg, #f1f5fb, #e5edf8);
+    radial-gradient(circle, var(--control-edge) 0.8px, transparent 0.8px) 3px 3px / 13px 13px,
+    linear-gradient(150deg, var(--paper), var(--paper-recessed));
 }
 
 .collage-viewport.is-free {
@@ -337,8 +329,8 @@ body:has(.collage-workbench) {
   background-image: var(--collage-checker);
   background-size: 16px 16px;
   box-shadow:
-    0 0 0 1px #a7b9d3,
-    0 8px 24px #52688629;
+    0 0 0 1px var(--control-edge),
+    0 8px 24px var(--shadow);
 }
 
 .collage-layer,
@@ -376,6 +368,7 @@ body:has(.collage-workbench) {
 
 .collage-missing-preview {
   overflow: hidden;
+  background: var(--paper-bright);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -394,7 +387,7 @@ body:has(.collage-workbench) {
 }
 
 .collage-selection-box {
-  background: #315dde22;
+  background: color-mix(in srgb, var(--selection) 13%, transparent);
 }
 
 .collage-resize-handle {
@@ -403,7 +396,7 @@ body:has(.collage-workbench) {
   height: 9px;
   border: 1px solid var(--selection);
   border-radius: 1px;
-  background: #fff;
+  background: var(--paper-bright);
   transform: translate(-50%, -50%);
   pointer-events: auto;
 }
@@ -463,9 +456,9 @@ body:has(.collage-workbench) {
   z-index: 2;
   min-width: 22px;
   padding: 0 3px;
-  border: 1px solid #91a9e3;
+  border: 1px solid var(--active-edge);
   border-radius: 3px;
-  background: #f4f8ff;
+  background: var(--paper-bright);
   color: var(--primary-ink);
   font-family: var(--numbers);
   font-size: 10px;
@@ -490,9 +483,9 @@ body:has(.collage-workbench) {
   height: 52px;
   place-items: center;
   margin-bottom: 4px;
-  border: 1px solid #c8d8ee;
+  border: 1px solid var(--paper-edge);
   border-radius: 12px;
-  background: #f4f8ff;
+  background: var(--paper-bright);
   color: var(--primary-ink);
 }
 
@@ -574,9 +567,9 @@ body:has(.collage-workbench) {
   min-width: 0;
   min-height: 29px;
   padding: 3px 5px;
-  border: 1px solid var(--collage-field-line);
+  border: 1px solid var(--control-edge);
   border-radius: 5px;
-  background: #fff;
+  background: var(--paper-bright);
   color: var(--ink);
   font: inherit;
   font-size: 12px;
@@ -591,7 +584,7 @@ body:has(.collage-workbench) {
 }
 
 .collage-workbench input[type='number']::placeholder {
-  color: #697c96;
+  color: var(--muted-ink);
 }
 
 .collage-gap-field {
@@ -645,7 +638,7 @@ body:has(.collage-workbench) {
 }
 
 .collage-background-swatch {
-  border: 1px solid var(--collage-field-line);
+  border: 1px solid var(--control-edge);
   border-radius: 5px;
   background-image: var(--collage-checker);
   background-size: 10px 10px;
@@ -657,7 +650,7 @@ body:has(.collage-workbench) {
   gap: 6px;
   padding: 10px 12px 11px;
   border-top: 1px solid var(--paper-edge);
-  background: #f3f7ff;
+  background: var(--paper-recessed);
 }
 
 .collage-output-size {
@@ -710,26 +703,26 @@ body:has(.collage-workbench) {
 
 .collage-warning,
 .collage-empty p.collage-warning {
-  color: #8a4021;
+  color: var(--warning-ink);
   font-size: 12px;
 }
 
 .collage-success {
-  color: #205d49;
+  color: var(--success-ink);
 }
 
 .collage-dialog {
   width: min(calc(100vw - 30px), 425px);
   padding: 18px;
-  border: 1px solid #bdcde5;
+  border: 1px solid var(--control-edge);
   border-radius: 12px;
   background: var(--paper-bright);
-  box-shadow: 0 14px 40px #20345836;
+  box-shadow: 0 14px 40px var(--shadow);
   color: var(--ink);
 }
 
 .collage-dialog::backdrop {
-  background: #263b5c57;
+  background: var(--scrim, #20182f80);
 }
 
 .collage-dialog p {
@@ -750,9 +743,9 @@ body:has(.collage-workbench) {
   inset: 8px;
   display: grid;
   place-items: center;
-  border: 2px dashed #567edd;
+  border: 2px dashed var(--primary-ink);
   border-radius: 12px;
-  background: #e3efffd9;
+  background: color-mix(in srgb, var(--bookmark) 88%, transparent);
   color: var(--primary-ink);
   pointer-events: none;
 }

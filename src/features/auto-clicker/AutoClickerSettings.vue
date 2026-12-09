@@ -86,7 +86,7 @@ const invalidInterval = computed(() => parseInterval(interval.value) === null)
   padding: 2px;
   border: 1px solid var(--line);
   border-radius: 7px;
-  background: #ecf1f8;
+  background: var(--paper-recessed);
 }
 
 .clicker-choices label {
@@ -114,14 +114,14 @@ const invalidInterval = computed(() => parseInterval(interval.value) === null)
 }
 
 .clicker-choices input:checked + span {
-  background: #fff;
+  background: var(--paper-bright);
   color: var(--blue);
   font-weight: 700;
-  box-shadow: 0 1px 3px #14244520;
+  box-shadow: 0 1px 3px var(--soft-shadow);
 }
 
 .clicker-choices input:focus-visible + span {
-  outline: 2px solid var(--blue);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -135,25 +135,25 @@ const invalidInterval = computed(() => parseInterval(interval.value) === null)
   min-width: 0;
   height: 34px;
   padding: 4px 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-edge);
   border-radius: 7px;
-  background: #fff;
-  color: #142445;
+  background: var(--paper-bright);
+  color: var(--ink);
   font: 14px var(--numbers);
   font-variant-numeric: tabular-nums;
 }
 
 .clicker-field input:disabled {
-  background: #ecf1f8;
+  background: var(--paper-recessed);
   color: var(--muted);
 }
 
 .clicker-field input[aria-invalid='true'] {
-  border-color: #b84930;
+  border-color: var(--warning-edge);
 }
 
 .clicker-field-error {
-  color: #933821;
+  color: var(--warning-ink);
   font-size: 12px;
 }
 </style>

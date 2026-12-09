@@ -147,8 +147,8 @@ onUnmounted(() => window.removeEventListener('resize', refreshMaximized))
 }
 
 .titlebar-close:hover {
-  background: #f8dce3;
-  color: #96334d;
+  background: var(--warning-surface);
+  color: var(--warning-ink);
 }
 
 @media (max-width: 470px) {

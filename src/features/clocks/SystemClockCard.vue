@@ -46,9 +46,9 @@ const emit = defineEmits<{ edit: [] }>()
 .system-clock {
   margin-top: 20px;
   padding: 17px 19px 16px;
-  border: 1px solid #d7e1f0;
+  border: 1px solid var(--paper-edge);
   border-radius: 13px;
-  background: #fcfdff;
+  background: var(--paper-bright);
 }
 
 .system-top,
@@ -68,7 +68,7 @@ const emit = defineEmits<{ edit: [] }>()
 }
 
 .system-top h2 svg {
-  color: #5271ae;
+  color: var(--primary-ink);
 }
 
 .system-edit {
@@ -77,17 +77,17 @@ const emit = defineEmits<{ edit: [] }>()
   align-items: center;
   gap: 6px;
   padding: 5px 9px;
-  border: 1px solid #c7d6ee;
+  border: 1px solid var(--paper-edge);
   border-radius: 8px;
-  color: #214ab0;
-  background: #f7faff;
+  color: var(--primary-ink);
+  background: var(--paper);
   font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
 }
 
 .system-edit:hover:not(:disabled) {
-  background: #e5eeff;
+  background: var(--hover-surface);
 }
 
 .system-reading {

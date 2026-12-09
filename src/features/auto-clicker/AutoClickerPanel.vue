@@ -160,7 +160,7 @@ async function changeRunning(next: boolean) {
   margin-top: 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: #fcfdff;
+  background: var(--paper-bright);
 }
 
 .clicker-bar,
@@ -192,7 +192,7 @@ async function changeRunning(next: boolean) {
 }
 
 .clicker-toggle:hover {
-  background: #f0f5fd;
+  background: var(--hover-surface);
 }
 
 .clicker-icon {
@@ -202,7 +202,7 @@ async function changeRunning(next: boolean) {
   height: 26px;
   place-items: center;
   border-radius: 7px;
-  background: #eaf1fe;
+  background: var(--bookmark);
   color: var(--blue);
 }
 
@@ -235,8 +235,8 @@ async function changeRunning(next: boolean) {
   flex: none;
   padding: 2px 7px;
   border-radius: 5px;
-  background: #ecf1f8;
-  color: #435775;
+  background: var(--paper-recessed);
+  color: var(--muted-ink);
   font-size: 11px;
   font-weight: 650;
   white-space: nowrap;
@@ -244,8 +244,8 @@ async function changeRunning(next: boolean) {
 
 [data-running='true'] .clicker-icon,
 [data-running='true'] .clicker-state {
-  background: #d9f8e9;
-  color: #155843;
+  background: var(--success-surface);
+  color: var(--success-ink);
 }
 
 .clicker-chevron {
@@ -287,10 +287,10 @@ async function changeRunning(next: boolean) {
   gap: 8px;
   margin: 0 10px 8px;
   padding: 6px 8px;
-  border-left: 2px solid #c26343;
+  border-left: 2px solid var(--warning-edge);
   border-radius: 4px;
-  background: #fdf1ea;
-  color: #883d25;
+  background: var(--warning-surface);
+  color: var(--warning-ink);
   font-size: 12px;
   overflow-wrap: anywhere;
 }
@@ -307,9 +307,9 @@ async function changeRunning(next: boolean) {
   flex: none;
   min-height: 32px;
   padding: 3px 9px;
-  border: 1px solid #c7d6ee;
+  border: 1px solid var(--paper-edge);
   border-radius: 7px;
-  background: #f7faff;
+  background: var(--paper);
   color: var(--blue);
   font-size: 12px;
   font-weight: 700;
@@ -318,27 +318,27 @@ async function changeRunning(next: boolean) {
 
 .clicker-actions button:hover:not(:disabled),
 .clicker-alert button:hover:not(:disabled) {
-  background: #e5eeff;
+  background: var(--hover-surface);
 }
 
 .clicker-actions .clicker-start {
-  border-color: var(--blue);
-  background: var(--blue);
-  color: #fff;
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--accent-contrast);
 }
 
 .clicker-actions .clicker-start:hover:not(:disabled) {
-  background: #15389c;
+  background: var(--accent-hover);
 }
 
 .clicker-stop {
   margin-right: 9px;
-  border-color: #265e4e;
-  background: #265e4e;
-  color: #fff;
+  border-color: var(--success-ink);
+  background: var(--success-ink);
+  color: var(--success-contrast);
 }
 
 .clicker-stop:hover:not(:disabled) {
-  background: #184839;
+  background: color-mix(in srgb, var(--success-ink), var(--ink) 23%);
 }
 </style>

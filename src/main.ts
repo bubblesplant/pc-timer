@@ -3,8 +3,11 @@ import { createVaporApp } from 'vue'
 import App from './App.vue'
 import CaptureWindow from './features/capture/CaptureWindow.vue'
 import PinWindow from './features/capture/PinWindow.vue'
+import { initializeAppearance } from './features/toolbox/appearanceTheme'
 import './style.css'
 import './features/toolbox/toolbox.css'
+
+initializeAppearance()
 
 const query = new URLSearchParams(window.location.search)
 const role = query.get('window')

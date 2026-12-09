@@ -19,10 +19,12 @@ import TaskbarClock from './features/taskbar/TaskbarClock.vue'
 import TaskbarModeButtons from './features/taskbar/TaskbarModeButtons.vue'
 import { useTaskbarClock } from './features/taskbar/useTaskbarClock'
 import TimeZoneDialog from './features/time-zone/TimeZoneDialog.vue'
+import AppearanceSettings from './features/toolbox/AppearanceSettings.vue'
 import ShortcutSettings from './features/toolbox/ShortcutSettings.vue'
+import { toolboxError, toolboxListen, toolboxRequest } from './features/toolbox/toolboxApi'
 import ToolboxSidebar from './features/toolbox/ToolboxSidebar.vue'
 import ToolboxTitlebar from './features/toolbox/ToolboxTitlebar.vue'
-import { toolboxError, toolboxListen, toolboxRequest } from './features/toolbox/toolboxApi'
+import { useWindowsStartup } from './features/toolbox/useWindowsStartup'
 import TranslationSettings from './features/translate/TranslationSettings.vue'
 import TranslationWorkspace from './features/translate/TranslationWorkspace.vue'
 import { useTranslation } from './features/translate/useTranslation'
@@ -43,6 +45,7 @@ const { active: mouseMacroActive, canStop: canStopMouseMacro, stop: stopMouseMac
 const capture = useCaptureWorkspace(desktop)
 const translation = useTranslation(desktop)
 const updater = useAppUpdate(desktop)
+const startup = useWindowsStartup(desktop)
 
 const pageNames: Record<ToolboxPage, string> = {
   clock: '时区时钟',
@@ -319,6 +322,7 @@ onUnmounted(() => {
           @settings="openTranslationSettings"
         />
         <template v-else>
+          <AppearanceSettings :desktop="desktop" :startup="startup" />
           <AppUpdateSettings :desktop="desktop" :controller="updater" />
           <TranslationSettings :controller="translation" />
           <ShortcutSettings :desktop="desktop" :clicker-running="running" />

@@ -197,7 +197,7 @@ function handleClick(event: MouseEvent) {
   border: 1px solid var(--paper-edge);
   border-radius: 8px;
   background: var(--paper-bright);
-  color: #853c52;
+  color: var(--warning-ink);
   font-size: 12px;
   overflow-wrap: anywhere;
 }

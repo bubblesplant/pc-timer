@@ -212,7 +212,7 @@ onMounted(() => void loadProfiles())
   max-width: 100%;
   min-height: 34px;
   padding: 3px 8px;
-  border: 1px solid #dfd0eb;
+  border: 1px solid var(--control-edge);
   border-radius: 7px;
   background: var(--paper-bright);
   color: var(--ink);
@@ -231,7 +231,7 @@ onMounted(() => void loadProfiles())
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   padding: 1px;
-  border: 1px solid #dfd0eb;
+  border: 1px solid var(--paper-edge);
   border-radius: 13px 8px 8px 13px;
   background: var(--paper-bright);
 }
@@ -244,9 +244,9 @@ onMounted(() => void loadProfiles())
 }
 
 .translation-result {
-  border-inline-start: 1px solid #dfd0eb;
+  border-inline-start: 1px solid var(--paper-edge);
   border-radius: 0 7px 7px 0;
-  background: #f7f1ff;
+  background: var(--paper-recessed);
 }
 
 .translation-page textarea {
@@ -267,7 +267,7 @@ onMounted(() => void loadProfiles())
 }
 
 .translation-notice {
-  color: #356757;
+  color: var(--success-ink);
   font-size: 13px;
 }
 
@@ -278,7 +278,7 @@ onMounted(() => void loadProfiles())
   }
 
   .translation-result {
-    border-block-start: 1px solid #dfd0eb;
+    border-block-start: 1px solid var(--paper-edge);
     border-inline-start: 0;
     border-radius: 0 0 7px 7px;
   }

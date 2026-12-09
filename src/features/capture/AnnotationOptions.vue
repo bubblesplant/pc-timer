@@ -175,7 +175,7 @@ function keepTextFocus(event: PointerEvent) {
 .annotation-swatch::before {
   width: 16px;
   height: 16px;
-  border: 1px solid #3f304744;
+  border: 1px solid var(--control-edge);
   border-radius: 50%;
   background: var(--swatch-color);
   content: '';
@@ -206,7 +206,7 @@ function keepTextFocus(event: PointerEvent) {
 }
 
 .annotation-custom-color::-webkit-color-swatch {
-  border: 1px solid #3f304744;
+  border: 1px solid var(--control-edge);
   border-radius: 3px;
 }
 

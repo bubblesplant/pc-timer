@@ -180,9 +180,9 @@ function updateSelection(event: Event) {
 .ocr-controls select {
   min-width: 0;
   padding: 6px;
-  border: 1px solid #d7bfdc;
+  border: 1px solid var(--control-edge);
   border-radius: 6px;
-  background: #fffefa;
+  background: var(--paper-bright);
   color: var(--ink);
   font: inherit;
   font-size: 13px;

@@ -142,18 +142,19 @@ function applyEdit(next: ImageRef) {
 }
 
 .capture-empty {
+  --grid-line: color-mix(in srgb, var(--primary-ink) 7%, transparent);
   display: grid;
   min-height: clamp(172px, 38vh, 390px);
   gap: 7px;
   place-content: center;
   justify-items: center;
   padding: 14px;
-  border: 1px solid #ded1eb;
+  border: 1px solid var(--paper-edge);
   border-radius: 10px;
   background:
-    linear-gradient(0deg, #c1a5d40a 1px, transparent 1px) 0 0 / 23px 23px,
-    linear-gradient(90deg, #c1a5d40a 1px, transparent 1px) 0 0 / 23px 23px,
-    radial-gradient(ellipse at 38% 18%, #f9f3ff, #e9e2f1 80%);
+    linear-gradient(0deg, var(--grid-line) 1px, transparent 1px) 0 0 / 23px 23px,
+    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px) 0 0 / 23px 23px,
+    radial-gradient(ellipse at 38% 18%, var(--paper), var(--paper-recessed) 80%);
   color: var(--ink);
   text-align: center;
 }
@@ -168,9 +169,9 @@ function applyEdit(next: ImageRef) {
   width: 56px;
   height: 50px;
   place-items: center;
-  border: 1px solid #d6c3e8;
+  border: 1px solid var(--control-edge);
   border-radius: 12px;
-  background: #fff8;
+  background: var(--paper-bright);
   color: var(--primary-ink);
   transform: rotate(-5deg);
 }
@@ -208,9 +209,9 @@ function applyEdit(next: ImageRef) {
   place-items: center;
   padding: 3px;
   overflow: hidden;
-  border: 1px solid #d7c4dc;
+  border: 1px solid var(--paper-edge);
   border-radius: 7px;
-  background: #f5ebf9;
+  background: var(--hover-surface);
   color: var(--primary-ink);
 }
 

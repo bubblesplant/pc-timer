@@ -60,6 +60,8 @@ fn main() {
         "shortcut_capture_begin",
         "shortcut_capture_end",
         "shortcut_set",
+        "startup_get",
+        "startup_set",
         "get_system_time_zone",
         "list_system_time_zones",
         "set_system_time_zone",

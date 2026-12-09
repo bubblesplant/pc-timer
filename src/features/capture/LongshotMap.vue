@@ -149,9 +149,9 @@ const caption = computed(() => {
   margin: 0;
   padding: 6px;
   overflow: hidden;
-  border: 1px solid #e4d6ee;
+  border: 1px solid var(--paper-edge);
   border-radius: 7px;
-  background: #f5effa;
+  background: var(--paper-recessed);
 }
 
 .longshot-map-stage {

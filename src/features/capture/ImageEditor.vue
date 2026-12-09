@@ -1271,7 +1271,7 @@ onUnmounted(() => {
   min-width: 0;
   overflow: hidden;
   border-radius: 9px;
-  background: radial-gradient(ellipse at 48% 25%, #f1ebfc, #e2daee);
+  background: radial-gradient(ellipse at 48% 25%, var(--hover-surface), var(--paper-recessed));
 }
 
 .editor-aperture {
@@ -1279,7 +1279,7 @@ onUnmounted(() => {
   overflow: clip;
   box-shadow:
     0 0 0 1px var(--selection),
-    0 4px 16px #45364c30;
+    0 4px 16px var(--shadow);
 }
 
 .editor-surface {
@@ -1352,7 +1352,7 @@ onUnmounted(() => {
   border: 1px solid var(--paper-edge);
   border-radius: 11px;
   background: var(--paper-bright);
-  box-shadow: 0 3px 12px #3d26382b;
+  box-shadow: 0 3px 12px var(--shadow);
 }
 
 .editor-tools,

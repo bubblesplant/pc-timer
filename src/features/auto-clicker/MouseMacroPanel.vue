@@ -218,7 +218,7 @@ async function runAction(action: () => Promise<void>, event: MouseEvent) {
   width: 52px;
   height: 34px;
   padding: 4px 6px;
-  border: 1px solid var(--paper-edge);
+  border: 1px solid var(--control-edge);
   border-radius: 7px;
   background: var(--paper-bright);
   color: var(--ink);
@@ -231,6 +231,6 @@ async function runAction(action: () => Promise<void>, event: MouseEvent) {
 }
 
 .mouse-macro-repeats input[aria-invalid='true'] {
-  border-color: #b84930;
+  border-color: var(--warning-edge);
 }
 </style>

@@ -48,9 +48,9 @@ const emit = defineEmits<{ edit: [] }>()
 .home-clock {
   padding: 23px 24px 20px;
   border-radius: 18px;
-  background: var(--blue);
-  color: #fff;
-  box-shadow: 0 7px 18px #16368c26;
+  background: var(--clock-surface);
+  color: var(--clock-ink);
+  box-shadow: 0 7px 18px var(--shadow);
 }
 
 .home-top,
@@ -73,14 +73,14 @@ const emit = defineEmits<{ edit: [] }>()
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--mint);
+  background: var(--clock-signal);
 }
 
 .utc-tag {
   padding: 4px 9px 3px;
-  border: 1px solid #ffffff38;
+  border: 1px solid var(--clock-border);
   border-radius: 6px;
-  color: #e3ecff;
+  color: var(--clock-muted);
   font-family: var(--numbers);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
@@ -103,14 +103,14 @@ const emit = defineEmits<{ edit: [] }>()
 
 .home-seconds {
   margin-left: 0.1em;
-  color: #c4d6ff;
+  color: var(--clock-muted);
   font-size: 0.51em;
   letter-spacing: -0.015em;
 }
 
 .home-date {
   margin-top: 8px;
-  color: #e4ecff;
+  color: var(--clock-muted);
   font-size: 14px;
 }
 
@@ -118,9 +118,9 @@ const emit = defineEmits<{ edit: [] }>()
   position: relative;
   height: 12px;
   margin: 20px 0 15px;
-  border-bottom: 1px solid #92adf37a;
-  background: linear-gradient(90deg, #a8bfff91 1px, transparent 1px) left 5px / calc(100% / 59) 6px
-    repeat-x;
+  border-bottom: 1px solid var(--clock-border);
+  background: linear-gradient(90deg, var(--clock-border) 1px, transparent 1px) left 5px /
+    calc(100% / 59) 6px repeat-x;
 }
 
 .second-scale span {
@@ -129,7 +129,7 @@ const emit = defineEmits<{ edit: [] }>()
   left: min(var(--seconds), calc(100% - 2px));
   width: 2px;
   height: 11px;
-  background: var(--mint);
+  background: var(--clock-signal);
 }
 
 .home-zone {
@@ -147,7 +147,7 @@ const emit = defineEmits<{ edit: [] }>()
 
 .home-zone span {
   font-size: 11px;
-  color: #cfddff;
+  color: var(--clock-muted);
 }
 
 .home-edit {
@@ -156,21 +156,21 @@ const emit = defineEmits<{ edit: [] }>()
   align-items: center;
   gap: 6px;
   padding: 7px 6px 7px 10px;
-  border: 1px solid #ffffff42;
+  border: 1px solid var(--clock-border);
   border-radius: 8px;
-  background: #ffffff10;
-  color: #fff;
+  background: color-mix(in srgb, var(--clock-ink) 6%, transparent);
+  color: var(--clock-ink);
   font-size: 13px;
   font-weight: 650;
   white-space: nowrap;
 }
 
 .home-edit:focus-visible {
-  outline-color: var(--mint);
+  outline-color: var(--clock-signal);
 }
 
 .home-edit:hover {
-  background: #ffffff25;
+  background: color-mix(in srgb, var(--clock-ink) 15%, transparent);
 }
 
 .home-edit svg {

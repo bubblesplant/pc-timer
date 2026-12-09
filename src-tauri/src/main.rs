@@ -9,6 +9,7 @@ mod compact;
 mod image_tools;
 mod mouse_macro;
 mod shortcuts;
+mod startup;
 mod taskbar_clock;
 mod time_zone;
 mod toolbox_error;
@@ -99,6 +100,8 @@ fn main() {
             shortcuts::shortcut_capture_begin,
             shortcuts::shortcut_capture_end,
             shortcuts::shortcut_set,
+            startup::startup_get,
+            startup::startup_set,
             time_zone::get_system_time_zone,
             time_zone::list_system_time_zones,
             time_zone::set_system_time_zone,

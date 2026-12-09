@@ -298,7 +298,7 @@ const status = computed(() => {
 }
 
 .media-badge.is-recording {
-  background: #fae1e8;
+  background: var(--warning-surface);
 }
 
 .media-metric {
@@ -311,7 +311,7 @@ const status = computed(() => {
 
 .media-badge.is-recording,
 .media-metric.is-recording {
-  color: #9c3154;
+  color: var(--warning-ink);
 }
 
 .media-metric.is-recording {
@@ -355,7 +355,7 @@ const status = computed(() => {
 }
 
 .media-status.toolbox-warning {
-  color: #863a37;
+  color: var(--warning-ink);
 }
 
 .media-actions {
@@ -474,6 +474,7 @@ const status = computed(() => {
 .is-recording-panel .recording-stop {
   border-color: #96314e;
   background: #a33558;
+  color: #fff;
 }
 
 .is-recording-panel .recording-stop:hover:not(:disabled) {
@@ -489,7 +490,7 @@ const status = computed(() => {
   gap: 5px;
   padding: 7px;
   border-radius: 0;
-  border-color: #dfcee8;
+  border-color: var(--paper-edge);
 }
 
 .is-longshot .media-header {

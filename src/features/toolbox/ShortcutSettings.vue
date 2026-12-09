@@ -23,7 +23,7 @@ const actions = [
   { id: 'pinClipboard', label: '剪贴板贴图', description: '把剪贴板中的图片贴到桌面。' },
   { id: 'toggleAutoClicker', label: '连点启停', description: '开始或立即停止鼠标连点。' },
 ] as const
-const plannedSettings = ['外观与启动', '剪贴板与保存', '网络代理', '配置迁移']
+const plannedSettings = ['剪贴板与保存', '网络代理', '配置迁移']
 const recordingEndedMessage = '录入已结束，原绑定未更改。'
 
 const snapshot = shallowRef<ShortcutSnapshot | null>(null)
@@ -427,9 +427,9 @@ async function saveButton(event: MouseEvent) {
 .shortcut-draft {
   grid-column: 1 / -1;
   padding: 9px;
-  border: 1px solid #ddc7ea;
+  border: 1px solid var(--active-edge);
   border-radius: 8px;
-  background: #fbf0fc;
+  background: var(--hover-surface);
 }
 
 .shortcut-draft p {
