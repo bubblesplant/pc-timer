@@ -14,7 +14,7 @@
 
 .toolbox-shell {
   display: grid;
-  grid-template-columns: 188px minmax(0, 1fr);
+  grid-template-columns: 160px minmax(0, 1fr);
   min-height: 100dvh;
   background: linear-gradient(128deg, #fbefe9, var(--paper) 42%, #fbf1f2);
   --workspace-gutter: clamp(12px, 3vw, 30px);
@@ -35,8 +35,8 @@
   min-width: 0;
   height: 100dvh;
   flex-direction: column;
-  gap: 24px;
-  padding: 12px 11px 18px;
+  gap: 16px;
+  padding: 10px 8px 16px;
   overflow-y: auto;
   border-right: 1px solid var(--paper-edge);
   background:
@@ -70,33 +70,42 @@
 }
 
 .toolbox-brand-copy strong {
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 750;
 }
 
 .toolbox-brand-copy span {
   color: var(--muted-ink);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .toolbox-nav {
   display: grid;
-  gap: 7px;
 }
 
 .toolbox-nav button {
   position: relative;
   display: flex;
-  min-height: 42px;
-  gap: 11px;
+  min-height: 34px;
+  gap: 9px;
   align-items: center;
-  padding: 7px 11px;
+  padding: 5px 9px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: 8px;
   background: transparent;
   color: var(--ink);
+  font-size: 14px;
   text-align: left;
   white-space: nowrap;
+}
+
+.toolbox-nav button > svg {
+  width: 16px;
+  height: 16px;
+}
+
+.toolbox-nav button:focus-visible {
+  outline-offset: -2px;
 }
 
 .toolbox-nav button:hover {
@@ -105,7 +114,7 @@
 
 .toolbox-nav button[aria-current='page'] {
   border-color: #e6cde9;
-  border-radius: 9px 15px 15px 9px;
+  border-radius: 8px 12px 12px 8px;
   background: linear-gradient(112deg, #f8e2f8, #e8d3f3);
   box-shadow:
     inset 0 1px #fff8,
@@ -117,9 +126,9 @@
   position: absolute;
   right: 0;
   bottom: 0;
-  width: 13px;
-  height: 13px;
-  border-radius: 8px 0 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 6px 0 0;
   background: linear-gradient(135deg, #fff8f7, #d1a9e2);
   clip-path: polygon(0 0, 100% 0, 0 100%);
   content: '';
@@ -258,17 +267,12 @@
   }
 
   .toolbox-sidebar {
-    gap: 18px;
+    gap: 14px;
     padding: 10px 7px 13px;
     background-size:
       auto 145px,
       auto,
       auto;
-  }
-
-  .toolbox-brand img {
-    width: 42px;
-    height: 42px;
   }
 
   .toolbox-brand-copy,
@@ -279,7 +283,6 @@
   .toolbox-nav button {
     justify-content: center;
     padding-inline: 0;
-    border-radius: 8px;
   }
 
   .toolbox-nav-running {

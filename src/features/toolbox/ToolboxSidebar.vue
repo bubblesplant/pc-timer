@@ -17,7 +17,7 @@ const tools = [
 <template>
   <aside class="toolbox-sidebar">
     <div class="toolbox-brand">
-      <img src="/app-icon.png" width="52" height="52" alt="" />
+      <img src="/app-icon.png" width="40" height="40" alt="" />
       <div class="toolbox-brand-copy">
         <strong>泡泡桌面工具</strong>
         <span>Bubbles PC</span>
