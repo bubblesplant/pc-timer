@@ -18,8 +18,8 @@ use windows::{
             AutomationElementMode_None, CUIAutomation8, IUIAutomation2, IUIAutomationCacheRequest,
             IUIAutomationElement, TreeScope_Subtree, UIA_AutomationIdPropertyId,
             UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId, UIA_ControlTypePropertyId,
-            UIA_E_TIMEOUT, UIA_FrameworkIdPropertyId, UIA_IsOffscreenPropertyId,
-            UIA_ProcessIdPropertyId,
+            UIA_E_TIMEOUT, UIA_FrameworkIdPropertyId, UIA_IsControlElementPropertyId,
+            UIA_IsOffscreenPropertyId, UIA_ProcessIdPropertyId,
         },
     },
     core::{Error, HRESULT, Result as WindowsResult},
@@ -95,6 +95,7 @@ impl Automation {
                 UIA_ClassNamePropertyId,
                 UIA_ControlTypePropertyId,
                 UIA_FrameworkIdPropertyId,
+                UIA_IsControlElementPropertyId,
                 UIA_IsOffscreenPropertyId,
                 UIA_ProcessIdPropertyId,
             ] {
@@ -148,6 +149,9 @@ fn cached_element(element: &IUIAutomationElement, parent: Option<usize>) -> Wind
             },
             process: u32::try_from(element.CachedProcessId()?).unwrap_or_default(),
             offscreen: element.CachedIsOffscreen()?.as_bool(),
+            is_control_element: element
+                .CachedIsControlElement()
+                .map_or(true, |value| value.as_bool()),
             framework: element.CachedFrameworkId()?.to_string(),
             class: element.CachedClassName()?.to_string(),
             id: element.CachedAutomationId()?.to_string(),

@@ -1,9 +1,11 @@
 use windows_sys::Win32::Foundation::RECT;
 
-use super::{contains, intersects, same_rect};
+use super::{contains, intersects};
 
 const BUTTON_CONTROL_TYPE: i32 = 50_000;
 const TEXT_CONTROL_TYPE: i32 = 50_020;
+const CUSTOM_CONTROL_TYPE: i32 = 50_025;
+const GROUP_CONTROL_TYPE: i32 = 50_026;
 const PANE_CONTROL_TYPE: i32 = 50_033;
 const TIME_ID: &str = "TimeInnerTextBlock";
 const DATE_ID: &str = "DateInnerTextBlock";
@@ -13,6 +15,7 @@ pub(super) struct Element {
     pub(super) bounds: RECT,
     pub(super) process: u32,
     pub(super) offscreen: bool,
+    pub(super) is_control_element: bool,
     pub(super) framework: String,
     pub(super) class: String,
     pub(super) id: String,
@@ -26,7 +29,7 @@ pub(super) enum SelectionError {
     Unsafe,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 struct ClockOwner {
     index: usize,
     content: Option<usize>,
@@ -34,6 +37,24 @@ struct ClockOwner {
 
 fn has_area(bounds: &RECT) -> bool {
     bounds.left < bounds.right && bounds.top < bounds.bottom
+}
+
+fn is_empty_layout(element: &Element, process: u32) -> bool {
+    let bounds = &element.bounds;
+    let empty = (bounds.left == bounds.right && bounds.top <= bounds.bottom)
+        || (bounds.top == bounds.bottom && bounds.left <= bounds.right);
+    empty
+        && element.process == process
+        && element.framework == "XAML"
+        && !element.is_control_element
+        && matches!(
+            element.control_type,
+            CUSTOM_CONTROL_TYPE | GROUP_CONTROL_TYPE | PANE_CONTROL_TYPE
+        )
+        && matches!(
+            element.class.as_str(),
+            "Border" | "ContentPresenter" | "Grid" | "ItemsPresenter" | "StackPanel" | "WrapGrid"
+        )
 }
 
 fn ancestors(elements: &[Element], index: usize) -> impl Iterator<Item = usize> + '_ {
@@ -143,34 +164,31 @@ fn is_legacy_task_list_wrapper(
             root.class.as_str(),
             "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
         )
-        || !same_rect(taskbar, &wrapper.bounds)
-        || clock_text.top <= taskbar.top
-        || clock_text.bottom >= taskbar.bottom
     {
         return false;
     }
 
-    let mut children = elements.iter().filter(|child| child.parent == Some(index));
-    let Some(task_list) = children.next() else {
-        return false;
-    };
-    children.next().is_none()
-        && !task_list.offscreen
-        && task_list.framework == "Win32"
-        && task_list.class == "MSTaskSwWClass"
-        && task_list.control_type == PANE_CONTROL_TYPE
-        && task_list.bounds.left == taskbar.left
-        && task_list.bounds.top == taskbar.top
-        && task_list.bounds.bottom == taskbar.bottom
-        && task_list.bounds.right < clock_text.left
-        && elements.iter().enumerate().all(|(child_index, child)| {
-            child.offscreen
-                || !ancestors(elements, child_index).any(|parent| parent == index)
-                || (child.process == process
-                    && has_area(&child.bounds)
-                    && contains(taskbar, &child.bounds)
-                    && !intersects(clock_text, &child.bounds))
-        })
+    // ReBarWindow32 can span the tray. Its visible descendants establish the task list's footprint.
+    let mut has_task_list = false;
+    for (child_index, child) in elements.iter().enumerate().skip(index + 1) {
+        if child.offscreen
+            || !ancestors(elements, child_index).any(|parent| parent == index)
+            || is_empty_layout(child, process)
+        {
+            continue;
+        }
+        if child.process != process
+            || !has_area(&child.bounds)
+            || !contains(taskbar, &child.bounds)
+            || intersects(clock_text, &child.bounds)
+        {
+            return false;
+        }
+        has_task_list |= child.framework == "Win32"
+            && child.class == "MSTaskSwWClass"
+            && child.control_type == PANE_CONTROL_TYPE;
+    }
+    has_task_list
 }
 
 pub(super) fn select_clock(
@@ -213,9 +231,7 @@ pub(super) fn select_clock(
     if dates.next().is_some() {
         return Err(SelectionError::Ambiguous);
     }
-    if date.is_some_and(|(_, date_owner)| date_owner != owner) {
-        return Err(SelectionError::Unsafe);
-    }
+    let separate_content = date.is_some_and(|(_, date_owner)| date_owner.content != owner.content);
     let date = date.map(|(index, _)| index);
     let text = clock_text_bounds(
         elements[time].bounds,
@@ -224,7 +240,8 @@ pub(super) fn select_clock(
     )
     .ok_or(SelectionError::Unsafe)?;
 
-    let mut exclusive_slot = is_tray_button(button)
+    let mut exclusive_slot = !separate_content
+        && is_tray_button(button)
         && button.id == "SystemTrayIcon"
         && matches!(
             button.class.as_str(),
@@ -264,9 +281,10 @@ pub(super) fn select_clock(
             continue;
         }
         if !has_area(&element.bounds) {
-            if inside_owner || is_tray_button(element) {
+            if (inside_owner || is_tray_button(element)) && !is_empty_layout(element, process) {
                 return Err(SelectionError::Unsafe);
             }
+            exclusive_slot &= !inside_owner;
             continue;
         }
         if intersects(&text, &element.bounds) {
@@ -307,6 +325,7 @@ mod tests {
             bounds,
             process: SHELL_PROCESS,
             offscreen: false,
+            is_control_element: true,
             framework: "XAML".to_owned(),
             class: class.to_owned(),
             id: id.to_owned(),
@@ -414,9 +433,9 @@ mod tests {
     }
 
     #[test]
-    fn accepts_only_the_clock_text_beside_the_full_width_legacy_task_list_wrapper() {
+    fn uses_visible_task_list_bounds_even_when_the_legacy_wrapper_spans_the_tray() {
         let taskbar = rect(0, 1152, 1920, 1200);
-        let tasks = rect(0, 1152, 80, 1200);
+        let tasks = rect(16, 1153, 1840, 1199);
         let mut elements = [
             root(taskbar),
             xaml(
@@ -436,7 +455,13 @@ mod tests {
             text(3, DATE_ID, rect(1840, 1176, 1898, 1192)),
             Element {
                 framework: "Win32".to_owned(),
-                ..xaml(0, PANE_CONTROL_TYPE, "ReBarWindow32", "", taskbar)
+                ..xaml(
+                    0,
+                    PANE_CONTROL_TYPE,
+                    "ReBarWindow32",
+                    "",
+                    rect(1, 1152, 1920, 1200),
+                )
             },
             Element {
                 framework: "Win32".to_owned(),
@@ -451,15 +476,21 @@ mod tests {
                 "SystemTray.ShowDesktopButton",
                 rect(1908, 1152, 1920, 1200),
             ),
+            xaml(6, PANE_CONTROL_TYPE, "Grid", "", rect(1, 1152, 16, 1200)),
         ];
         assert_eq!(select(&elements), Ok((1840, 1160, 1898, 1192)));
 
-        elements[8].bounds.right = 1850;
+        elements[8].bounds.right = 1841;
         assert_eq!(select(&elements), Err(SelectionError::Unsafe));
         elements[8].bounds = RECT::default();
         assert_eq!(select(&elements), Err(SelectionError::Unsafe));
         elements[8].bounds = tasks;
-        elements[6].bounds.left = 1;
+        elements[10].bounds = rect(1839, 1160, 1841, 1176);
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[10].bounds.right = elements[10].bounds.left;
+        elements[10].is_control_element = false;
+        assert_eq!(select(&elements), Ok((1840, 1160, 1898, 1192)));
+        elements[7].class = "Pane".to_owned();
         assert_eq!(select(&elements), Err(SelectionError::Unsafe));
     }
 
@@ -517,6 +548,85 @@ mod tests {
         assert_eq!(select(&elements), Err(SelectionError::Unsafe));
         elements[6].bounds = rect(847, 735, 865, 753);
         elements[4].parent = Some(2);
+        assert_eq!(select(&elements), Ok((882, 736, 1006, 752)));
+    }
+
+    #[test]
+    fn covers_the_labels_from_separate_clock_content_under_the_same_button() {
+        let taskbar = rect(0, 720, 1024, 768);
+        let mut elements = [
+            root(taskbar),
+            button(0, "SystemTray.OmniButton", rect(815, 720, 1012, 768)),
+            xaml(
+                1,
+                PANE_CONTROL_TYPE,
+                "SystemTray.DateTimeIconContent",
+                "",
+                rect(882, 720, 950, 768),
+            ),
+            text(2, DATE_ID, rect(882, 736, 950, 752)),
+            xaml(
+                1,
+                PANE_CONTROL_TYPE,
+                "SystemTray.DateTimeIconContent",
+                "",
+                rect(955, 720, 1006, 768),
+            ),
+            text(4, TIME_ID, rect(955, 736, 1006, 752)),
+            Element {
+                offscreen: true,
+                ..text(1, "InnerTextBlock", rect(847, 735, 865, 753))
+            },
+        ];
+        assert_eq!(select(&elements), Ok((882, 736, 1006, 752)));
+
+        elements[1].id = "NotificationCenterButton".to_owned();
+        elements[6].offscreen = false;
+        assert_eq!(select(&elements), Ok((882, 736, 1006, 752)));
+
+        elements[6].bounds = rect(951, 736, 952, 752);
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[6].bounds = RECT::default();
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+    }
+
+    #[test]
+    fn exempts_only_verified_empty_layout_peers_and_checks_their_children() {
+        let taskbar = rect(0, 720, 1024, 768);
+        let mut elements = [
+            root(taskbar),
+            button(0, "SystemTray.OmniButton", rect(910, 720, 984, 768)),
+            text(1, TIME_ID, rect(918, 727, 981, 743)),
+            Element {
+                is_control_element: false,
+                ..xaml(1, PANE_CONTROL_TYPE, "Grid", "", RECT::default())
+            },
+            Element {
+                offscreen: true,
+                ..text(3, "InnerTextBlock", RECT::default())
+            },
+        ];
+        assert_eq!(select(&elements), Ok((918, 727, 981, 743)));
+
+        elements[3].is_control_element = true;
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[3].is_control_element = false;
+        elements[3].control_type = BUTTON_CONTROL_TYPE;
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[3].control_type = PANE_CONTROL_TYPE;
+        elements[3].process += 1;
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[3].process = SHELL_PROCESS;
+        elements[3].class = "NamedContainerAutomationPeer".to_owned();
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[3].class = "Grid".to_owned();
+        elements[3].bounds = rect(20, 20, 19, 20);
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[3].bounds = RECT::default();
+
+        elements[4].offscreen = false;
+        assert_eq!(select(&elements), Err(SelectionError::Unsafe));
+        elements[4].bounds = rect(945, 727, 970, 743);
         assert_eq!(select(&elements), Err(SelectionError::Unsafe));
     }
 
@@ -534,7 +644,14 @@ mod tests {
             ),
             text(1, TIME_ID, rect(918, 743, 981, 759)),
             text(1, DATE_ID, rect(918, 727, 981, 743)),
-            text(0, DATE_ID, rect(832, 727, 881, 743)),
+            xaml(
+                0,
+                PANE_CONTROL_TYPE,
+                "SystemTray.DateTimeIcon",
+                "",
+                rect(832, 720, 881, 768),
+            ),
+            text(4, DATE_ID, rect(832, 727, 881, 743)),
         ];
         assert_eq!(select(&elements), Ok((918, 727, 981, 759)));
     }
