@@ -55,6 +55,7 @@ let wheelInFlight = false
 let wheelFactor = 1
 let wheelOpacity = 0
 let loadingImage = false
+let dragging = false
 
 const {
   document: textDocument,
@@ -262,10 +263,16 @@ function handleContextMenu(event: MouseEvent) {
   void openMenu(event.button === 2)
 }
 
-function dragWindow() {
-  void toolboxRequest('pin_drag').catch((failure: unknown) => {
+async function dragWindow(native: boolean) {
+  if (dragging) return
+  dragging = !native
+  try {
+    await toolboxRequest('pin_drag', native ? { kind: 'native' } : undefined)
+  } catch (failure) {
     if (mounted) error.value = toolboxError(failure, '无法移动贴图窗口。')
-  })
+  } finally {
+    dragging = false
+  }
 }
 
 function startMove(event: PointerEvent) {
@@ -286,13 +293,13 @@ function startMove(event: PointerEvent) {
   }
   if (pinState.value?.locked !== false) return
   event.preventDefault()
-  dragWindow()
+  void dragWindow(event.pointerType !== 'mouse')
 }
 
 function dragControls(event: PointerEvent) {
   if (event.button !== 0 || !event.isPrimary) return
   event.preventDefault()
-  dragWindow()
+  void dragWindow(true)
 }
 
 function queueWheelUpdate() {
@@ -340,7 +347,11 @@ function handleKey(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     if (event.repeat) return
-    if (textCopying.value && textRecognizing.value) cancelTextCopy()
+    if (dragging) {
+      void toolboxRequest('pin_drag', { kind: 'cancel' }).catch((failure: unknown) => {
+        if (mounted) error.value = toolboxError(failure, '无法取消贴图拖动。')
+      })
+    } else if (textCopying.value && textRecognizing.value) cancelTextCopy()
     else if (textSelection.value) textSelection.value = null
     else if (pinState.value?.locked === false) void closePin()
   } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {

@@ -808,14 +808,30 @@ pub(crate) async fn pin_update(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(crate) enum PinDragAction {
+    Native,
+    Cancel,
+}
+
 #[tauri::command]
-pub(crate) async fn pin_drag(window: WebviewWindow) -> Result<(), CommandError> {
+pub(crate) async fn pin_drag(
+    window: WebviewWindow,
+    request: Option<PinDragAction>,
+) -> Result<(), CommandError> {
     let owner = window.clone();
-    with_main(window.app_handle(), move |app| {
+    let finished = with_main(window.app_handle(), move |app| {
         let tools = ImageTools::get(app)?;
+        if matches!(request, Some(PinDragAction::Cancel)) {
+            tools.pins()?.get(owner.label())?;
+            geometry::cancel_dragging(&owner)?;
+            return Ok(None);
+        }
+        let control_id = owner.label().strip_prefix("pin-control-");
         let allowed = {
             let pins = tools.pins()?;
-            if let Some(id) = owner.label().strip_prefix("pin-control-") {
+            if let Some(id) = control_id {
                 let snapshot = &pins.get(&pin_label(id))?.snapshot;
                 snapshot.click_through && !snapshot.hidden
             } else {
@@ -826,11 +842,19 @@ pub(crate) async fn pin_drag(window: WebviewWindow) -> Result<(), CommandError> 
         if !allowed {
             return Err(CommandError::denied("当前贴图状态不允许拖动此窗口。"));
         }
-        owner
-            .start_dragging()
-            .map_err(|_| CommandError::io("无法移动贴图窗口。"))
+        if control_id.is_some() || matches!(request, Some(PinDragAction::Native)) {
+            owner
+                .start_dragging()
+                .map_err(|_| CommandError::io("无法移动贴图窗口。"))?;
+            return Ok(None);
+        }
+        geometry::start_dragging(&owner)
     })
-    .await
+    .await?;
+    if let Some(finished) = finished {
+        finished.await.map_err(|_| closed_pin())??;
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
