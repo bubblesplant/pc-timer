@@ -51,7 +51,7 @@ defineExpose({ isButtonFocused, focusButton })
       type="button"
       class="compact-alternative"
       :disabled="!ready || busy"
-      :title="desktop ? '背景透明，紧贴任务栏，不盖住原时钟' : '透明小钟仅在桌面版可用'"
+      :title="desktop ? '背景透明，默认贴在任务栏旁，按住小钟可拖动' : '透明小钟仅在桌面版可用'"
       @click="emit('select', 'transparent')"
     >
       透明小钟（不覆盖）

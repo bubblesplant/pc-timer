@@ -29,6 +29,7 @@ fn main() {
         "record_control",
         "record_export",
         "set_compact_mode",
+        "start_clock_drag",
         "image_read",
         "image_release",
         "image_edit",

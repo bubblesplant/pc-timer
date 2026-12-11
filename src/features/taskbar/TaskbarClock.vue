@@ -1,6 +1,8 @@
 <script setup vapor lang="ts">
 import type { CompactMode } from './useTaskbarClock'
-import { useTemplateRef } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { computed, ref, useTemplateRef } from 'vue'
+import { errorMessage } from '../../lib/command-error'
 
 const props = defineProps<{
   mode: CompactMode
@@ -18,10 +20,69 @@ const emit = defineEmits<{
 }>()
 
 const expandButton = useTemplateRef<HTMLButtonElement>('expand-button')
+const dragNotice = ref('')
+const status = computed(() => dragNotice.value || props.notice)
+
+let press: { pointerId: number; x: number; y: number; target: Element } | undefined
+let dragging = false
+let clickSequence: 'ready' | 'dragged' | 'awaiting-click' = 'ready'
 
 function requestExpand(event: MouseEvent) {
-  if (!props.busy && (event.type === 'dblclick' || event.detail === 0)) {
+  if (props.busy || dragging) return
+  if (event.type === 'dblclick' ? clickSequence === 'ready' : event.detail === 0) {
     emit('expand')
+  } else if (event.type === 'click' && event.detail === 1 && clickSequence === 'awaiting-click') {
+    clickSequence = 'ready'
+  }
+}
+
+function beginPress(event: PointerEvent) {
+  if (props.busy || dragging || event.button !== 0 || !event.isPrimary) return
+  if (clickSequence === 'dragged') clickSequence = 'awaiting-click'
+  if (props.mode !== 'transparent' || event.pointerType !== 'mouse') return
+
+  // Keeping capture on the pressed element preserves the time button's click target.
+  const target = event.target
+  if (!(target instanceof Element)) return
+  target.setPointerCapture(event.pointerId)
+  press = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, target }
+}
+
+function endPress(event: PointerEvent) {
+  if (press?.pointerId !== event.pointerId) return
+  const { target } = press
+  press = undefined
+  if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId)
+}
+
+function movePress(event: PointerEvent) {
+  if (press?.pointerId !== event.pointerId) return
+  if (props.mode !== 'transparent' || props.busy || (event.buttons & 1) === 0) {
+    endPress(event)
+    return
+  }
+  if (Math.max(Math.abs(event.clientX - press.x), Math.abs(event.clientY - press.y)) < 4) return
+
+  const ratio = window.devicePixelRatio
+  const offset = { x: Math.round(press.x * ratio), y: Math.round(press.y * ratio) }
+  const movement = {
+    x: Math.round((event.clientX - press.x) * ratio),
+    y: Math.round((event.clientY - press.y) * ratio),
+  }
+  endPress(event)
+  clickSequence = 'dragged'
+  void startDrag(offset, movement)
+}
+
+async function startDrag(offset: { x: number; y: number }, movement: { x: number; y: number }) {
+  dragging = true
+  dragNotice.value = ''
+  try {
+    await invoke<void>('start_clock_drag', { offset, movement })
+  } catch (error) {
+    dragNotice.value = errorMessage(error, '无法拖动小钟。')
+  } finally {
+    dragging = false
   }
 }
 
@@ -42,6 +103,11 @@ defineExpose({ isButtonFocused, focusButton })
     :data-mode="mode"
     :data-theme="theme"
     :style="{ '--tray-accent': accent }"
+    @pointerdown="beginPress"
+    @pointermove="movePress"
+    @pointerup="endPress"
+    @pointercancel="endPress"
+    @lostpointercapture="endPress"
   >
     <span class="mini-art" aria-hidden="true" />
     <button
@@ -50,7 +116,10 @@ defineExpose({ isButtonFocused, focusButton })
       type="button"
       aria-label="展开时区设置"
       aria-describedby="mini-time mini-date-context mini-status"
-      :title="notice || `真实时间：${time}，${dateContext}。双击时间展开设置。`"
+      :title="
+        status ||
+        `真实时间 ${time}，${dateContext}。双击时间展开设置。${mode === 'transparent' ? '按住小钟可拖动。' : ''}`
+      "
       :disabled="busy"
       @click="requestExpand"
       @dblclick="requestExpand"
@@ -60,7 +129,7 @@ defineExpose({ isButtonFocused, focusButton })
       </time>
     </button>
     <span id="mini-date-context" class="mini-sr-only">{{ dateContext }}</span>
-    <span id="mini-status" class="mini-sr-only" aria-live="polite">{{ notice }}</span>
+    <span id="mini-status" class="mini-sr-only" aria-live="polite">{{ status }}</span>
   </main>
 </template>
 
@@ -100,6 +169,8 @@ defineExpose({ isButtonFocused, focusButton })
   --tray-art-ink: var(--tray-ink);
   --tray-art-edge: #452b31;
   --tray-focus: #c98598;
+  cursor: grab;
+  user-select: none;
 }
 
 .miniclock-button {
@@ -118,6 +189,10 @@ defineExpose({ isButtonFocused, focusButton })
 
 .miniclock-button:hover:not(:disabled) {
   background: var(--tray-hover);
+}
+
+.miniclock[data-mode='transparent'] .miniclock-button:not(:disabled) {
+  cursor: inherit;
 }
 
 @supports (color: color-mix(in srgb, black, white)) {

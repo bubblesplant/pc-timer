@@ -1,4 +1,4 @@
-use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize};
+use tauri::{PhysicalPosition, PhysicalRect, PhysicalSize, window::Monitor};
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, RECT},
@@ -89,7 +89,7 @@ impl TaskbarClock {
         false
     }
 
-    pub(crate) fn fullscreen_is_active(&self, overlay: HWND) -> bool {
+    pub(crate) fn fullscreen_is_active(&self, overlay: HWND, display: Option<&Monitor>) -> bool {
         let foreground = unsafe { GetForegroundWindow() };
         if foreground == overlay
             || foreground == self.taskbar.handle as HWND
@@ -99,8 +99,17 @@ impl TaskbarClock {
         {
             return false;
         }
-        window_rect(foreground)
-            .is_some_and(|bounds| contains(&bounds, &self.taskbar.monitor.rcMonitor))
+        let display_bounds = display.map_or(self.taskbar.monitor.rcMonitor, |display| {
+            let origin = display.position();
+            let size = display.size();
+            RECT {
+                left: origin.x,
+                top: origin.y,
+                right: origin.x + size.width as i32,
+                bottom: origin.y + size.height as i32,
+            }
+        });
+        window_rect(foreground).is_some_and(|bounds| contains(&bounds, &display_bounds))
     }
 }
 
@@ -167,6 +176,49 @@ fn scaled_pixels(logical: u32, dpi: u32) -> i64 {
     ((u64::from(logical) * u64::from(dpi)).div_ceil(96)) as i64
 }
 
+fn floating_size(dpi: u32) -> PhysicalSize<u32> {
+    PhysicalSize::new(
+        scaled_pixels(112, dpi) as u32,
+        scaled_pixels(40, dpi) as u32,
+    )
+}
+
+fn fit_floating_bounds(
+    position: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    work_area: &PhysicalRect<i32, u32>,
+) -> Option<PhysicalRect<i32, u32>> {
+    let clamp = |value: i32, start: i32, space: u32, extent: u32| {
+        let end = i64::from(start) + i64::from(space.checked_sub(extent)?);
+        Some(i64::from(value).clamp(i64::from(start), end) as i32)
+    };
+    Some(PhysicalRect {
+        position: PhysicalPosition::new(
+            clamp(
+                position.x,
+                work_area.position.x,
+                work_area.size.width,
+                size.width,
+            )?,
+            clamp(
+                position.y,
+                work_area.position.y,
+                work_area.size.height,
+                size.height,
+            )?,
+        ),
+        size,
+    })
+}
+
+pub(crate) fn dragged_bounds(
+    position: PhysicalPosition<i32>,
+    display: &Monitor,
+) -> Option<PhysicalRect<i32, u32>> {
+    let dpi = (display.scale_factor() * 96.0).round() as u32;
+    fit_floating_bounds(position, floating_size(dpi), display.work_area())
+}
+
 fn floating_bounds(
     clock: Option<&RECT>,
     taskbar: &RECT,
@@ -174,8 +226,8 @@ fn floating_bounds(
     dpi: u32,
 ) -> Option<PhysicalRect<i32, u32>> {
     let work = &monitor.rcWork;
-    let width = scaled_pixels(112, dpi);
-    let height = scaled_pixels(40, dpi);
+    let size = floating_size(dpi);
+    let (width, height) = (i64::from(size.width), i64::from(size.height));
     let gap = scaled_pixels(2, dpi);
     let (left, top, right, bottom) = (
         i64::from(work.left),
@@ -549,6 +601,29 @@ mod tests {
         let bounds = floating_bounds(None, &taskbar, &screen, 144).unwrap();
         assert_eq!(bounds.position, PhysicalPosition::new(-171, 969));
         assert_eq!(bounds.size, PhysicalSize::new(168, 60));
+    }
+
+    #[test]
+    fn keeps_the_floating_clock_at_its_drop_position_within_the_work_area() {
+        let work_area = PhysicalRect {
+            position: PhysicalPosition::new(-1920, 40),
+            size: PhysicalSize::new(1920, 1040),
+        };
+        let size = floating_size(144);
+        let inside = PhysicalPosition::new(-1300, 320);
+        let edge = PhysicalPosition::new(-25, 18);
+        assert_eq!(
+            fit_floating_bounds(inside, size, &work_area)
+                .unwrap()
+                .position,
+            inside
+        );
+        assert_eq!(
+            fit_floating_bounds(edge, size, &work_area)
+                .unwrap()
+                .position,
+            PhysicalPosition::new(-168, 40)
+        );
     }
 
     #[test]

@@ -7,8 +7,10 @@ use std::{
 };
 
 use tauri::{
-    AppHandle, Emitter, LogicalUnit, Manager, WebviewWindow, WindowSizeConstraints, async_runtime,
+    AppHandle, Emitter, LogicalUnit, Manager, PhysicalPosition, WebviewWindow,
+    WindowSizeConstraints, async_runtime,
 };
+use tokio::sync::oneshot;
 use windows_sys::{
     Win32::{
         Foundation::{ERROR_SUCCESS, HWND},
@@ -24,7 +26,7 @@ use windows_sys::{
 
 use crate::{
     taskbar_clock::{self, ClockMode, TaskbarClock},
-    tray,
+    tray, window_drag,
 };
 
 const TRACK_INTERVAL: Duration = Duration::from_millis(350);
@@ -41,6 +43,7 @@ struct CompactState {
     saved: Option<WindowSnapshot>,
     suspension: Option<CaptureSuspension>,
     tray_hidden: bool,
+    floating_position: Option<PhysicalPosition<i32>>,
 }
 
 struct CaptureSuspension {
@@ -185,6 +188,7 @@ pub(crate) fn hide_to_tray(window: &WebviewWindow) -> Result<(), String> {
         .0
         .lock()
         .map_err(|_| "无法读取窗口状态。".to_owned())?;
+    window_drag::cancel(handle);
     window_result(window.hide(), "无法收起设置窗口")?;
     hide_clock(handle)?;
     if unsafe { IsWindowVisible(handle) } != 0 {
@@ -204,6 +208,7 @@ pub(crate) fn suspend_for_capture(window: &WebviewWindow, session: u64) -> Resul
     if state.suspension.is_some() {
         return Err("窗口正在用于另一项截图。".to_owned());
     }
+    window_drag::cancel(handle);
     let restore_visibility = unsafe { IsWindowVisible(handle) != 0 && IsIconic(handle) == 0 };
     if restore_visibility {
         hide_clock(handle)?;
@@ -241,9 +246,10 @@ pub(crate) fn resume_after_capture(app: &AppHandle, session: u64) -> Result<(), 
         return Ok(());
     };
     let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
+    let floating_position = state.floating_position;
     if let Some(saved) = state.saved.as_mut() {
         if let Some(clock) = saved.clock.filter(TaskbarClock::is_current)
-            && position_clock(&window, handle, &clock, saved.mode == ClockMode::Cover).is_ok()
+            && position_clock(&window, handle, &clock, saved.mode, floating_position).is_ok()
         {
             return Ok(());
         }
@@ -274,23 +280,38 @@ fn position_clock(
     window: &WebviewWindow,
     handle: HWND,
     clock: &TaskbarClock,
-    verify_cover: bool,
+    mode: ClockMode,
+    floating_position: Option<PhysicalPosition<i32>>,
 ) -> Result<(), String> {
     if !clock.is_current() {
         return Err("任务栏位置刚有变化，请重试。".to_owned());
     }
-    if clock.fullscreen_is_active(handle) {
+    let floating = floating_position
+        .filter(|_| mode == ClockMode::Transparent)
+        .and_then(|position| {
+            let display = window
+                .monitor_from_point(f64::from(position.x), f64::from(position.y))
+                .ok()??;
+            let bounds = taskbar_clock::dragged_bounds(position, &display)?;
+            Some((bounds, display))
+        });
+    if clock.fullscreen_is_active(handle, floating.as_ref().map(|(_, display)| display)) {
         return hide_clock(handle);
     }
 
-    let bounds = clock.bounds;
+    let verify_cover = mode == ClockMode::Cover;
+    let bounds = floating
+        .as_ref()
+        .map_or(clock.bounds, |(bounds, _)| *bounds);
     let fits = || {
         window.inner_size().ok() == Some(bounds.size)
             && window.outer_size().ok() == Some(bounds.size)
             && window.outer_position().ok() == Some(bounds.position)
     };
     if !fits() {
-        hide_clock(handle)?;
+        if floating.is_none() {
+            hide_clock(handle)?;
+        }
         for _attempt in 0..2 {
             native_result(
                 unsafe {
@@ -343,6 +364,7 @@ fn show_clock(
     handle: HWND,
     clock: &TaskbarClock,
     mode: ClockMode,
+    floating_position: Option<PhysicalPosition<i32>>,
 ) -> Result<(), String> {
     if window_result(window.is_maximized(), "无法读取当前窗口状态")? {
         window_result(window.unmaximize(), "无法退出最大化")?;
@@ -356,7 +378,7 @@ fn show_clock(
         "无法清除设置窗口的尺寸限制",
     )?;
     window_result(window.set_skip_taskbar(true), "无法隐藏应用的任务栏按钮")?;
-    position_clock(window, handle, clock, mode == ClockMode::Cover)
+    position_clock(window, handle, clock, mode, floating_position)
 }
 
 fn show_normal(window: &WebviewWindow, handle: HWND, normal: &NormalWindow) -> Result<(), String> {
@@ -423,9 +445,10 @@ fn refresh_taskbar_clock(
     let Ok(mut state) = state.0.try_lock() else {
         return;
     };
-    if state.tray_hidden || state.suspension.is_some() {
+    if state.tray_hidden || state.suspension.is_some() || window_drag::is_dragging(handle) {
         return;
     }
+    let floating_position = state.floating_position;
     let Some(previous) = state
         .saved
         .as_mut()
@@ -437,7 +460,7 @@ fn refresh_taskbar_clock(
     let cover = previous.mode == ClockMode::Cover;
     let position = place_or_hide(
         clock.map_err(str::to_owned),
-        |clock| position_clock(window, handle, clock, cover),
+        |clock| position_clock(window, handle, clock, previous.mode, floating_position),
         || {
             let _ = hide_clock(handle);
         },
@@ -504,16 +527,18 @@ fn apply_compact_mode(
         return Err("窗口已收进通知区，请先打开设置。".to_owned());
     }
     let tray_hidden = state.tray_hidden;
+    let floating_position = state.floating_position;
     let saved = &mut state.saved;
     if let Some((mode, clock)) = placement {
         if let Some(previous) = saved.as_mut() {
             if previous.mode != mode {
+                window_drag::cancel(handle);
                 let tracking = track_taskbar(window.clone(), handle as isize, mode)?;
-                if let Err(error) = position_clock(window, handle, &clock, mode == ClockMode::Cover)
+                if let Err(error) = position_clock(window, handle, &clock, mode, floating_position)
                 {
-                    let restore_cover = previous.mode == ClockMode::Cover;
                     previous.clock = previous.clock.filter(|clock| {
-                        position_clock(window, handle, clock, restore_cover).is_ok()
+                        position_clock(window, handle, clock, previous.mode, floating_position)
+                            .is_ok()
                     });
                     if previous.clock.is_none() {
                         let _ = hide_clock(handle);
@@ -536,7 +561,7 @@ fn apply_compact_mode(
         let appearance = taskbar_appearance();
         let normal = snapshot(window, handle)?;
         let tracking = track_taskbar(window.clone(), handle as isize, mode)?;
-        if let Err(error) = show_clock(window, handle, &clock, mode) {
+        if let Err(error) = show_clock(window, handle, &clock, mode, floating_position) {
             show_normal(window, handle, &normal)
                 .map_err(|restore_error| format!("{error}；{restore_error}"))?;
             return Err(error);
@@ -556,11 +581,12 @@ fn apply_compact_mode(
     }
     let mut cover_issue = None;
     if let Some(previous) = saved.as_mut() {
+        window_drag::cancel(handle);
         if let Err(error) = show_normal(window, handle, &previous.normal) {
             if tray_hidden {
                 let _ = hide_clock(handle);
             } else if let Some(clock) = previous.clock.filter(TaskbarClock::is_current) {
-                show_clock(window, handle, &clock, previous.mode)
+                show_clock(window, handle, &clock, previous.mode, floating_position)
                     .map_err(|restore_error| format!("{error}；{restore_error}"))?;
             } else {
                 let _ = hide_clock(handle);
@@ -592,6 +618,99 @@ fn apply_compact_mode(
         appearance: None,
         cover_issue,
     })
+}
+
+fn begin_clock_drag(
+    window: WebviewWindow,
+    anchor: window_drag::PointerAnchor,
+) -> Result<Option<oneshot::Receiver<Result<(), String>>>, String> {
+    let handle = window_result(window.hwnd(), "无法找到主窗口")?.0;
+    let tracking = {
+        let state = window.state::<CompactMode>();
+        let state = state
+            .0
+            .lock()
+            .map_err(|_| "无法读取窗口状态。".to_owned())?;
+        if state.tray_hidden
+            || state.suspension.is_some()
+            || unsafe { IsWindowVisible(handle) } == 0
+        {
+            return Ok(None);
+        }
+        let Some(clock) = state
+            .saved
+            .as_ref()
+            .filter(|clock| clock.mode == ClockMode::Transparent)
+        else {
+            return Ok(None);
+        };
+        Arc::downgrade(&clock.tracking)
+    };
+
+    let (finished, result) = oneshot::channel();
+    let drag_error = |error| format!("无法移动透明小钟。{error}");
+    let started = window_drag::start(handle, Some(anchor), move |outcome| {
+        let outcome = outcome.map_err(drag_error).and_then(|position| {
+            let Some(position) = position else {
+                return Ok(());
+            };
+            let Some(display) = window_result(window.current_monitor(), "无法读取小钟所在的屏幕")?
+            else {
+                return Ok(());
+            };
+            let Some(bounds) = taskbar_clock::dragged_bounds(position, &display) else {
+                return Ok(());
+            };
+            let state = window.state::<CompactMode>();
+            if let Ok(mut state) = state.0.try_lock()
+                && state
+                    .saved
+                    .as_ref()
+                    .is_some_and(|clock| tracking.ptr_eq(&Arc::downgrade(&clock.tracking)))
+            {
+                if position != bounds.position || window.outer_size().ok() != Some(bounds.size) {
+                    window_drag::set_window_position(handle, bounds.position, Some(bounds.size))
+                        .map_err(drag_error)?;
+                }
+                state.floating_position = Some(bounds.position);
+            }
+            Ok(())
+        });
+        let _ = finished.send(outcome);
+    })
+    .map_err(drag_error)?;
+    Ok(started.then_some(result))
+}
+
+#[tauri::command]
+pub(crate) async fn start_clock_drag(
+    window: WebviewWindow,
+    offset: PhysicalPosition<i32>,
+    movement: PhysicalPosition<i32>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("只有主窗口可以移动透明小钟。".to_owned());
+    }
+    let (started, result) = oneshot::channel();
+    let clock = window.clone();
+    window_result(
+        window.run_on_main_thread(move || {
+            let _ = started.send(begin_clock_drag(
+                clock,
+                window_drag::PointerAnchor { offset, movement },
+            ));
+        }),
+        "无法开始拖动透明小钟",
+    )?;
+    if let Some(finished) = result
+        .await
+        .map_err(|_| "无法开始拖动透明小钟。".to_owned())??
+    {
+        finished
+            .await
+            .map_err(|_| "透明小钟已关闭。".to_owned())??;
+    }
+    Ok(())
 }
 
 #[tauri::command]

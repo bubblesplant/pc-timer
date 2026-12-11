@@ -15,6 +15,7 @@ mod time_zone;
 mod toolbox_error;
 mod translation;
 mod tray;
+mod window_drag;
 
 fn main() {
     let app = tauri::Builder::default()
@@ -69,6 +70,7 @@ fn main() {
             capture::recording::record_control,
             capture::recording::record_export,
             compact::set_compact_mode,
+            compact::start_clock_drag,
             image_tools::image_read,
             image_tools::image_release,
             image_tools::image_edit,

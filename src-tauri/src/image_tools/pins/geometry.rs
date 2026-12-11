@@ -1,34 +1,15 @@
-use std::{cell::RefCell, rc::Rc};
-
 use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow, window::Monitor};
 use tokio::sync::oneshot;
-use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
-    Graphics::Gdi::ClientToScreen,
-    System::SystemServices::MK_LBUTTON,
-    UI::{
-        Input::KeyboardAndMouse::{
-            GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE, VK_LBUTTON,
-            VK_RBUTTON,
-        },
-        Shell::{DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass},
-        WindowsAndMessaging::{
-            GetCursorPos, GetSystemMetrics, GetWindowRect, SM_SWAPBUTTON, SWP_NOACTIVATE,
-            SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos, WM_CANCELMODE,
-            WM_CAPTURECHANGED, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_EXITSIZEMOVE, WM_KEYDOWN,
-            WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCDESTROY, WM_SETTINGCHANGE,
-        },
-    },
-};
+use windows_sys::Win32::Foundation::HWND;
+
+use crate::window_drag;
 
 use super::CommandError;
 
 const SHADOW_INSET_DIP: f64 = 18.0;
 const VISIBLE_EDGE_DIP: f64 = 48.0;
-const SUBCLASS_ID: usize = 1;
 
-#[cfg(test)]
-mod drag_tests;
+pub(super) use window_drag::cursor_position;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Bounds {
@@ -45,7 +26,8 @@ impl Bounds {
     }
 
     pub(super) fn for_window(window: &WebviewWindow) -> Result<Self, CommandError> {
-        let rect = window_rect(window_handle(window)?)?;
+        let rect = window_drag::window_rect(window_handle(window)?)
+            .map_err(|_| CommandError::io("无法读取贴图窗口的位置。"))?;
         Ok(Self {
             position: PhysicalPosition::new(rect.left, rect.top),
             size: PhysicalSize::new(
@@ -106,11 +88,6 @@ impl Bounds {
             ..self
         }
     }
-}
-
-pub(super) fn cursor_position() -> Option<PhysicalPosition<i32>> {
-    let mut point = POINT::default();
-    (unsafe { GetCursorPos(&mut point) } != 0).then_some(PhysicalPosition::new(point.x, point.y))
 }
 
 pub(super) fn monitor_for(
@@ -268,219 +245,34 @@ fn window_handle(window: &WebviewWindow) -> Result<HWND, CommandError> {
         .map_err(|_| CommandError::io("无法访问贴图窗口。"))
 }
 
-fn window_rect(hwnd: HWND) -> Result<RECT, CommandError> {
-    let mut rect = RECT::default();
-    if unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
-        return Err(CommandError::io("无法读取贴图窗口的位置。"));
-    }
-    Ok(rect)
-}
-
 pub(super) fn set_bounds(window: &WebviewWindow, bounds: Bounds) -> Result<(), CommandError> {
-    set_window_position(window_handle(window)?, bounds.position, Some(bounds.size))
-}
-
-fn set_window_position(
-    hwnd: HWND,
-    position: PhysicalPosition<i32>,
-    size: Option<PhysicalSize<u32>>,
-) -> Result<(), CommandError> {
-    let (width, height, size_flags) = size.map_or((0, 0, SWP_NOSIZE), |size| {
-        (size.width as i32, size.height as i32, 0)
-    });
-    if unsafe {
-        SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            position.x,
-            position.y,
-            width,
-            height,
-            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOZORDER | size_flags,
-        )
-    } == 0
-    {
-        return Err(CommandError::io("无法调整贴图窗口的位置或大小。"));
-    }
-    Ok(())
-}
-
-struct PinDrag {
-    origin: PhysicalPosition<i32>,
-    last_cursor: PhysicalPosition<i32>,
-    finished: oneshot::Sender<Result<(), CommandError>>,
-}
-
-struct PinWindowState {
-    layout: Box<dyn Fn()>,
-    drag: RefCell<Option<PinDrag>>,
-}
-
-fn pin_window_state(hwnd: HWND) -> Result<Rc<PinWindowState>, CommandError> {
-    let mut address = 0;
-    if unsafe { GetWindowSubclass(hwnd, Some(layout_message), SUBCLASS_ID, &mut address) } == 0 {
-        return Err(CommandError::io("无法读取贴图窗口的拖动状态。"));
-    }
-    Ok(unsafe { &*(address as *const Rc<PinWindowState>) }.clone())
+    window_drag::set_window_position(window_handle(window)?, bounds.position, Some(bounds.size))
+        .map_err(|_| CommandError::io("无法调整贴图窗口的位置或大小。"))
 }
 
 pub(super) fn start_dragging(
     window: &WebviewWindow,
 ) -> Result<Option<oneshot::Receiver<Result<(), CommandError>>>, CommandError> {
-    let hwnd = window_handle(window)?;
-    let state = pin_window_state(hwnd)?;
-    let primary_button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
-        VK_LBUTTON
-    } else {
-        VK_RBUTTON
-    };
-    let pressed = || unsafe { GetAsyncKeyState(i32::from(primary_button)) } < 0;
-    if state.drag.borrow().is_some() || !pressed() {
-        return Ok(None);
-    }
-
-    let rect = window_rect(hwnd)?;
-    let cursor = cursor_position().ok_or_else(|| CommandError::io("无法读取鼠标位置。"))?;
-    unsafe { SetCapture(hwnd) };
-    if unsafe { GetCapture() } != hwnd {
-        return Err(CommandError::io("无法捕获贴图拖动的鼠标输入。"));
-    }
-    if !pressed() {
-        unsafe { ReleaseCapture() };
-        return Ok(None);
-    }
-
     let (finished, result) = oneshot::channel();
-    *state.drag.borrow_mut() = Some(PinDrag {
-        origin: PhysicalPosition::new(rect.left, rect.top),
-        last_cursor: cursor,
-        finished,
-    });
-    Ok(Some(result))
+    let drag_error = |error| CommandError::io(format!("无法移动贴图窗口。{error}"));
+    let started = window_drag::start(window_handle(window)?, None, move |outcome| {
+        let _ = finished.send(outcome.map(|_| ()).map_err(drag_error));
+    })
+    .map_err(drag_error)?;
+    Ok(started.then_some(result))
 }
 
 pub(super) fn cancel_dragging(window: &WebviewWindow) -> Result<(), CommandError> {
-    let hwnd = window_handle(window)?;
-    let state = pin_window_state(hwnd)?;
-    finish_drag(hwnd, &state, Ok(()), true);
+    window_drag::cancel(window_handle(window)?);
     Ok(())
-}
-
-fn move_dragged_pin(
-    hwnd: HWND,
-    state: &PinWindowState,
-    lparam: LPARAM,
-) -> Result<(), CommandError> {
-    let mut point = POINT {
-        x: i32::from(lparam as i16),
-        y: i32::from((lparam >> 16) as i16),
-    };
-    if unsafe { ClientToScreen(hwnd, &mut point) } == 0 {
-        return Err(CommandError::io("无法读取鼠标位置。"));
-    }
-    let cursor = PhysicalPosition::new(point.x, point.y);
-    let delta = {
-        let mut active = state.drag.borrow_mut();
-        let Some(drag) = active.as_mut() else {
-            return Ok(());
-        };
-        let delta = (cursor.x - drag.last_cursor.x, cursor.y - drag.last_cursor.y);
-        drag.last_cursor = cursor;
-        delta
-    };
-    if delta == (0, 0) {
-        return Ok(());
-    }
-
-    // DPI changes can move the window during the drag. Apply each mouse delta to its current position.
-    let rect = window_rect(hwnd)?;
-    set_window_position(
-        hwnd,
-        PhysicalPosition::new(rect.left + delta.0, rect.top + delta.1),
-        None,
-    )
-}
-
-fn finish_drag(hwnd: HWND, state: &PinWindowState, result: Result<(), CommandError>, cancel: bool) {
-    let Some(drag) = state.drag.borrow_mut().take() else {
-        return;
-    };
-    // The capture change and window move can synchronously reenter the subclass.
-    if unsafe { GetCapture() } == hwnd {
-        unsafe { ReleaseCapture() };
-    }
-    let result = if cancel {
-        set_window_position(hwnd, drag.origin, None)
-    } else {
-        result
-    };
-    let _ = drag.finished.send(result);
-    (state.layout)();
 }
 
 pub(super) fn listen_to_layout(
     window: &WebviewWindow,
     callback: impl Fn() + 'static,
 ) -> Result<(), CommandError> {
-    install_window_handlers(window_handle(window)?, callback)
-}
-
-fn install_window_handlers(hwnd: HWND, callback: impl Fn() + 'static) -> Result<(), CommandError> {
-    let address = Box::into_raw(Box::new(Rc::new(PinWindowState {
-        layout: Box::new(callback),
-        drag: RefCell::new(None),
-    })));
-    // This window and its subclass are installed and destroyed on the Tauri UI thread.
-    if unsafe { SetWindowSubclass(hwnd, Some(layout_message), SUBCLASS_ID, address as usize) } == 0
-    {
-        drop(unsafe { Box::from_raw(address) });
-        return Err(CommandError::io("无法监听贴图窗口的屏幕变化。"));
-    }
-    Ok(())
-}
-
-unsafe extern "system" fn layout_message(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-    id: usize,
-    address: usize,
-) -> LRESULT {
-    let state = unsafe { &*(address as *const Rc<PinWindowState>) }.clone();
-    let dragging = state.drag.borrow().is_some();
-    match message {
-        WM_MOUSEMOVE if dragging && wparam & MK_LBUTTON as usize == 0 => {
-            finish_drag(hwnd, &state, Ok(()), false);
-        }
-        WM_MOUSEMOVE | WM_LBUTTONUP if dragging => {
-            let result = move_dragged_pin(hwnd, &state, lparam);
-            if message == WM_LBUTTONUP || result.is_err() {
-                finish_drag(hwnd, &state, result, false);
-            }
-            return 0;
-        }
-        WM_KEYDOWN if dragging && wparam == usize::from(VK_ESCAPE) => {
-            finish_drag(hwnd, &state, Ok(()), true);
-            return 0;
-        }
-        WM_CAPTURECHANGED if lparam as HWND != hwnd => finish_drag(hwnd, &state, Ok(()), false),
-        WM_CANCELMODE => finish_drag(hwnd, &state, Ok(()), false),
-        WM_NCDESTROY => {
-            unsafe { RemoveWindowSubclass(hwnd, Some(layout_message), id) };
-            drop(state.drag.take());
-            drop(unsafe { Box::from_raw(address as *mut Rc<PinWindowState>) });
-        }
-        _ => {}
-    }
-    let result = unsafe { DefSubclassProc(hwnd, message, wparam, lparam) };
-    if matches!(
-        message,
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_EXITSIZEMOVE | WM_SETTINGCHANGE
-    ) {
-        (state.layout)();
-    }
-    result
+    window_drag::listen_to_layout(window_handle(window)?, callback)
+        .map_err(|_| CommandError::io("无法监听贴图窗口的屏幕变化。"))
 }
 
 #[cfg(test)]

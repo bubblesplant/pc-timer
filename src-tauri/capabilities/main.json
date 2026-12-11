@@ -24,6 +24,7 @@
     "allow-capture-get",
     "allow-capture-cancel",
     "allow-set-compact-mode",
+    "allow-start-clock-drag",
     "allow-image-read",
     "allow-image-release",
     "allow-image-edit",
