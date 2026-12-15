@@ -1,0 +1,8 @@
+:root {
+  background: transparent;
+}
+
+body {
+  min-width: 0;
+  overflow: hidden;
+}

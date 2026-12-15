@@ -21,6 +21,8 @@ import CaptureSelectionActions from './CaptureSelectionActions.vue'
 import { clientToImage, rectBetween } from './geometry'
 import MosaicPreview from './MosaicPreview.vue'
 import OcrPanel from './OcrPanel.vue'
+import type { LocalImagePreview, PreviewElement } from './previewElement'
+import { previewHeight, previewWidth } from './previewElement'
 import { useAnnotationBackdrop } from './useAnnotationBackdrop'
 import { useAnnotationSizing } from './useAnnotationSizing'
 import { useEditorToolbarDrag } from './useEditorToolbarDrag'
@@ -52,7 +54,7 @@ interface TextDraft {
 
 interface ImagePreview {
   image: ImageRef
-  element: HTMLImageElement
+  element: PreviewElement
   marks: Annotation[]
 }
 
@@ -69,6 +71,7 @@ const props = withDefaults(
     collageCapture?: boolean
     finishing?: boolean
     longshotUnavailable?: string
+    localPreview?: LocalImagePreview | null
   }>(),
   { languages: () => [], pngSupported: true },
 )
@@ -226,7 +229,7 @@ const detailedPreview = useZoomedImagePreview(
     const current = displayed.value
     if (!adjusted.value || !imageReady.value || !current) return false
     const { width, height } = imageRect.value
-    const previewEdge = Math.max(current.element.naturalWidth, current.element.naturalHeight)
+    const previewEdge = Math.max(previewWidth(current.element), previewHeight(current.element))
     const imageEdge = Math.max(current.image.widthPx, current.image.heightPx)
     return (
       previewEdge < imageEdge && Math.max(width, height) * window.devicePixelRatio > previewEdge
@@ -286,6 +289,17 @@ watch(
     error.value = ''
     notice.value = ''
     highlights.value = []
+    const local =
+      props.localPreview && sameImage(props.localPreview.image, image) ? props.localPreview : null
+    if (local) {
+      displayed.value = { image, element: local.element, marks: [] }
+      replacement.value = null
+      editing.value = null
+      clearTextDraft()
+      loading.value = false
+      updateSelectedOptions()
+      return
+    }
     try {
       const element = await readImageUrl(image, 'preview', 1920).then(decodePngPreview)
       unusedUrl = element.src
@@ -1290,6 +1304,7 @@ onUnmounted(() => {
 
 .editor-image-layer,
 .editor-image-layer :deep(img),
+.editor-image-layer :deep(canvas),
 .editor-markup {
   position: absolute;
   inset: 0;
@@ -1303,7 +1318,8 @@ onUnmounted(() => {
   user-select: none;
 }
 
-.editor-image-layer :deep(img) {
+.editor-image-layer :deep(img),
+.editor-image-layer :deep(canvas) {
   object-fit: fill;
 }
 

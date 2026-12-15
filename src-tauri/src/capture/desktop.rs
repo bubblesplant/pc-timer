@@ -100,15 +100,54 @@ impl Rect {
             && i64::from(point.x) < self.right()
             && i64::from(point.y) < self.bottom()
     }
+}
 
-    pub(super) fn scaled(self, max_edge: u32) -> (u32, u32) {
-        let ratio = f64::from(max_edge) / f64::from(self.width.max(self.height));
-        if ratio >= 1.0 {
-            (self.width, self.height)
-        } else {
-            let scale = |dimension| (f64::from(dimension) * ratio).round().max(1.0) as u32;
-            (scale(self.width), scale(self.height))
+pub(super) struct Frame(RgbaImage);
+
+impl Frame {
+    pub(super) fn as_rgba(&self) -> &RgbaImage {
+        &self.0
+    }
+
+    fn into_rgba(self) -> RgbaImage {
+        self.0
+    }
+
+    pub(super) fn bmp_bytes(&self) -> Vec<u8> {
+        let width = self.0.width();
+        let height = self.0.height();
+        let row_bytes = (width as usize * 3 + 3) & !3;
+        let image_bytes = row_bytes * height as usize;
+        let file_bytes = 54 + image_bytes;
+        let mut out = vec![0u8; file_bytes];
+        out[0..2].copy_from_slice(b"BM");
+        out[2..6].copy_from_slice(&(file_bytes as u32).to_le_bytes());
+        out[10..14].copy_from_slice(&54u32.to_le_bytes());
+        out[14..18].copy_from_slice(&40u32.to_le_bytes());
+        out[18..22].copy_from_slice(&(width as i32).to_le_bytes());
+        out[22..26].copy_from_slice(&(height as i32).to_le_bytes());
+        out[26..28].copy_from_slice(&1u16.to_le_bytes());
+        out[28..30].copy_from_slice(&24u16.to_le_bytes());
+        out[34..38].copy_from_slice(&(image_bytes as u32).to_le_bytes());
+        out[38..42].copy_from_slice(&2835i32.to_le_bytes());
+        out[42..46].copy_from_slice(&2835i32.to_le_bytes());
+        let pixels = self.0.as_raw();
+        let stride = width as usize * 4;
+        for (row, source) in pixels.chunks_exact(stride).rev().enumerate() {
+            let target = &mut out[54 + row * row_bytes..54 + row * row_bytes + width as usize * 3];
+            for (pixel, bytes) in source.chunks_exact(4).zip(target.chunks_exact_mut(3)) {
+                bytes[0] = pixel[2];
+                bytes[1] = pixel[1];
+                bytes[2] = pixel[0];
+            }
         }
+        out
+    }
+}
+
+impl From<RgbaImage> for Frame {
+    fn from(image: RgbaImage) -> Self {
+        Self(image)
     }
 }
 
@@ -288,7 +327,7 @@ fn screen_image(
     screen: &ScreenDc,
     rect: Rect,
     cursor: Option<&cursor::FrameCursor>,
-) -> Result<RgbaImage, CommandError> {
+) -> Result<Frame, CommandError> {
     let failed = || CommandError::io("无法冻结当前桌面的画面。请返回普通桌面后重试。");
     let width = rect.width as i32;
     let height = rect.height as i32;
@@ -350,7 +389,9 @@ fn screen_image(
         pixel.swap(0, 2);
         pixel[3] = 255;
     }
-    RgbaImage::from_raw(rect.width, rect.height, rgba).ok_or_else(failed)
+    RgbaImage::from_raw(rect.width, rect.height, rgba)
+        .map(Frame)
+        .ok_or_else(failed)
 }
 
 fn with_screen<T>(
@@ -367,7 +408,7 @@ fn with_screen<T>(
     read(&ScreenDc(dc))
 }
 
-pub(super) fn freeze(monitors: &[Display]) -> Result<Vec<RgbaImage>, CommandError> {
+pub(super) fn freeze(monitors: &[Display]) -> Result<Vec<Frame>, CommandError> {
     with_screen(|screen| {
         monitors
             .iter()
@@ -393,9 +434,9 @@ pub(super) fn sample_region(
         let mut result = None;
         for overlap in regions {
             if overlap == selection {
-                return screen_image(screen, selection, cursor.as_ref());
+                return screen_image(screen, selection, cursor.as_ref()).map(Frame::into_rgba);
             }
-            let tile = screen_image(screen, overlap, cursor.as_ref())?;
+            let tile = screen_image(screen, overlap, cursor.as_ref())?.into_rgba();
             imageops::replace(
                 result.get_or_insert_with(|| RgbaImage::new(selection.width, selection.height)),
                 &tile,
@@ -407,14 +448,14 @@ pub(super) fn sample_region(
     })
 }
 
-pub(super) fn crop(selection: Rect, monitors: &[Display], frames: &[RgbaImage]) -> RgbaImage {
+pub(super) fn crop(selection: Rect, monitors: &[Display], frames: &[Frame]) -> RgbaImage {
     let mut result = RgbaImage::new(selection.width, selection.height);
     for (monitor, frame) in monitors.iter().zip(frames) {
         let Some(overlap) = selection.intersection(monitor.bounds) else {
             continue;
         };
         let tile = imageops::crop_imm(
-            frame,
+            frame.as_rgba(),
             (overlap.x - monitor.bounds.x) as u32,
             (overlap.y - monitor.bounds.y) as u32,
             overlap.width,
@@ -529,7 +570,11 @@ pub(super) fn position_selection(window: &WebviewWindow, bounds: Rect) -> Result
 pub(super) fn present_overlay(window: &WebviewWindow, focus: bool) -> Result<(), CommandError> {
     let failed = || CommandError::io("无法显示截图选区窗口。");
     let handle = window.hwnd().map_err(|_| failed())?.0;
-    window.show().map_err(|_| failed())?;
+    if focus {
+        window.show().map_err(|_| failed())?;
+    } else if unsafe { IsWindowVisible(handle) } == 0 {
+        set_visibility(handle, true)?;
+    }
     if unsafe { IsWindowVisible(handle) } == 0 {
         set_visibility(handle, true)?;
     }
@@ -596,8 +641,8 @@ mod tests {
     fn crops_across_negative_coordinates_and_keeps_gaps_transparent() {
         let monitors = [display(-2, -1), display(1, 0)];
         let frames = [
-            RgbaImage::from_pixel(2, 2, Rgba([200, 10, 20, 255])),
-            RgbaImage::from_pixel(2, 2, Rgba([10, 20, 200, 255])),
+            Frame::from(RgbaImage::from_pixel(2, 2, Rgba([200, 10, 20, 255]))),
+            Frame::from(RgbaImage::from_pixel(2, 2, Rgba([10, 20, 200, 255]))),
         ];
         let selection = Rect {
             x: -2,
@@ -625,14 +670,32 @@ mod tests {
     }
 
     #[test]
-    fn computes_the_advertised_preview_size_without_enlarging() {
-        let screen = Rect {
-            x: 0,
-            y: 0,
-            width: 3840,
-            height: 2160,
-        };
-        assert_eq!(screen.scaled(MAX_PREVIEW_EDGE), (2560, 1440));
-        assert_eq!(display(0, 0).bounds.scaled(MAX_PREVIEW_EDGE), (2, 2));
+    fn encodes_a_top_down_rgba_frame_as_bottom_up_24_bit_bmp() {
+        let image =
+            RgbaImage::from_fn(3, 2, |x, y| Rgba([(x * 10) as u8, (y * 20) as u8, 30, 255]));
+        let bmp = Frame::from(image).bmp_bytes();
+        let row_bytes = 12;
+        assert_eq!(&bmp[0..2], b"BM");
+        assert_eq!(
+            u32::from_le_bytes(bmp[2..6].try_into().unwrap()),
+            bmp.len() as u32
+        );
+        assert_eq!(u32::from_le_bytes(bmp[10..14].try_into().unwrap()), 54);
+        assert_eq!(u32::from_le_bytes(bmp[14..18].try_into().unwrap()), 40);
+        assert_eq!(i32::from_le_bytes(bmp[18..22].try_into().unwrap()), 3);
+        assert_eq!(i32::from_le_bytes(bmp[22..26].try_into().unwrap()), 2);
+        assert_eq!(u16::from_le_bytes(bmp[26..28].try_into().unwrap()), 1);
+        assert_eq!(u16::from_le_bytes(bmp[28..30].try_into().unwrap()), 24);
+        assert_eq!(u32::from_le_bytes(bmp[30..34].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(bmp[34..38].try_into().unwrap()), 24);
+        assert_eq!(bmp.len(), 54 + row_bytes * 2);
+
+        let bottom_left = 54;
+        assert_eq!(&bmp[bottom_left..bottom_left + 3], &[30, 20, 0]);
+        let top_left = 54 + row_bytes;
+        assert_eq!(&bmp[top_left..top_left + 3], &[30, 0, 0]);
+        let top_right = top_left + 6;
+        assert_eq!(&bmp[top_right..top_right + 3], &[30, 0, 20]);
+        assert_eq!(&bmp[top_right + 3..top_left + row_bytes], &[0, 0, 0]);
     }
 }

@@ -4,6 +4,7 @@ pub(crate) mod longshot;
 pub(crate) mod recording;
 
 use std::{
+    collections::HashSet,
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicUsize, Ordering},
@@ -12,7 +13,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use image::{ExtendedColorType, ImageEncoder, RgbaImage, codecs::png::PngEncoder, imageops};
 use serde::{Deserialize, Serialize};
 use tauri::{
     AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, async_runtime,
@@ -68,14 +68,13 @@ struct MonitorSnapshot {
 
 impl MonitorSnapshot {
     fn new(index: usize, display: &Display) -> Self {
-        let (preview_width_px, preview_height_px) = display.bounds.scaled(MAX_PREVIEW_EDGE);
         Self {
             monitor_id: format!("monitor-{index}"),
             bounds_px: display.bounds,
             work_area_px: display.work_area,
             scale_factor: f64::from(display.dpi) / 96.0,
-            preview_width_px,
-            preview_height_px,
+            preview_width_px: display.bounds.width,
+            preview_height_px: display.bounds.height,
         }
     }
 }
@@ -96,7 +95,7 @@ pub(crate) struct CaptureSnapshot {
 
 struct FrozenDesktop {
     displays: Vec<Display>,
-    frames: Vec<RgbaImage>,
+    frames: Vec<desktop::Frame>,
 }
 
 struct HiddenWindow {
@@ -112,6 +111,8 @@ struct CaptureSession {
     hidden: Vec<HiddenWindow>,
     committing: bool,
     live: Option<live::Lease>,
+    focus_index: usize,
+    revealed: HashSet<String>,
     deadline: Instant,
 }
 
@@ -135,6 +136,8 @@ impl CaptureSession {
             hidden: Vec::new(),
             committing: false,
             live: None,
+            focus_index: 0,
+            revealed: HashSet::new(),
             deadline: now + PREPARE_TIMEOUT,
         }
     }
@@ -181,9 +184,28 @@ impl CaptureSession {
         Ok(())
     }
 
-    fn selection_ready(&self, label: &str, revision: u64) -> Result<(), CommandError> {
+    fn reveal_overlay(
+        &mut self,
+        label: &str,
+        revision: u64,
+    ) -> Result<(usize, bool), CommandError> {
         self.authorize(label, false)?;
-        self.expect(Phase::Selecting, revision)
+        if !matches!(self.snapshot.state, Phase::Selecting | Phase::Editing) {
+            return Err(CommandError::stale("截图状态已变化，请刷新后重试。"));
+        }
+        if self.live.is_some() {
+            return Err(CommandError::busy("请先结束选区的长截图或录屏。"));
+        }
+        if revision > self.snapshot.revision {
+            return Err(CommandError::stale("截图状态已变化，请刷新后重试。"));
+        }
+        let index = self
+            .overlay_labels
+            .iter()
+            .position(|overlay| overlay == label)
+            .ok_or_else(|| CommandError::denied("此窗口不属于当前截图会话。"))?;
+        let newly_revealed = self.revealed.insert(label.to_owned());
+        Ok((index, newly_revealed))
     }
 }
 
@@ -212,6 +234,7 @@ impl Registry {
 pub(crate) struct CaptureManager {
     registry: Mutex<Registry>,
     previews: AtomicUsize,
+    capabilities: Mutex<Option<serde_json::Value>>,
 }
 
 fn no_session() -> CommandError {
@@ -297,7 +320,7 @@ fn hide_own_windows(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
         .ok_or_else(|| CommandError::unavailable("设置主窗口已关闭。"))?;
     compact::suspend_for_capture(&main, serial).map_err(CommandError::io)?;
     for (label, window) in app.webview_windows() {
-        if label == "main" {
+        if label == "main" || label.starts_with("capture-") {
             continue;
         }
         let handle = window
@@ -318,7 +341,10 @@ fn hide_own_windows(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
 fn cleanup_windows(app: &AppHandle, ended: CaptureSession, focus_collage: bool) {
     for label in &ended.overlay_labels {
         if let Some(window) = app.get_webview_window(label) {
-            if window.destroy().is_err()
+            if let Ok(handle) = window.hwnd() {
+                let _ = desktop::exclude_control(handle.0, false);
+            }
+            if window.hide().is_err()
                 && let Ok(handle) = window.hwnd()
             {
                 let _ = desktop::set_visibility(handle.0, false);
@@ -453,17 +479,8 @@ fn start_watcher(app: &AppHandle, serial: u64, displays: Vec<Display>) -> Result
     Ok(())
 }
 
-fn build_overlay(
-    app: &AppHandle,
-    label: &str,
-    session_id: &str,
-    monitor: &MonitorSnapshot,
-) -> Result<WebviewWindow, CommandError> {
-    let url = format!(
-        "/?window=capture&sessionId={session_id}&monitorId={}",
-        monitor.monitor_id
-    );
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+fn build_overlay(app: &AppHandle, label: &str) -> Result<WebviewWindow, CommandError> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("/capture.html".into()))
         .title("截图选区")
         .decorations(false)
         .resizable(false)
@@ -472,10 +489,11 @@ fn build_overlay(
         .shadow(false)
         .skip_taskbar(true)
         .always_on_top(true)
+        .transparent(true)
         .visible(false)
         .focused(false)
         .disable_drag_drop_handler()
-        .background_color(Color(18, 16, 23, 255))
+        .background_color(Color(0, 0, 0, 0))
         .build()
         .map_err(|_| CommandError::io("无法创建截图选区窗口。"))
 }
@@ -491,12 +509,12 @@ async fn prepare(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
     })
     .await
     .map_err(|_| CommandError::io("冻结桌面任务异常退出。"))??;
-    let (session_id, monitors, labels) = {
+    let labels = {
         let manager = app.state::<CaptureManager>();
         let mut registered = registry(&manager)?;
         let active = check_serial(&mut registered, serial)?;
         active.overlay_labels = (0..frozen.displays.len())
-            .map(|index| format!("capture-{serial}-{index}"))
+            .map(|index| format!("capture-{index}"))
             .collect();
         active.snapshot.monitors = frozen
             .displays
@@ -506,20 +524,19 @@ async fn prepare(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
             .collect();
         active.frozen = Some(frozen.clone());
         active.snapshot.revision += 1;
-        (
-            active.snapshot.session_id.clone(),
-            active.snapshot.monitors.clone(),
-            active.overlay_labels.clone(),
-        )
+        active.overlay_labels.clone()
     };
     let displays = frozen.displays.clone();
     drop(frozen);
     let app_for_build = app.clone();
     async_runtime::spawn_blocking(move || {
-        for (monitor, label) in monitors.iter().zip(&labels) {
+        for label in &labels {
             let manager = app_for_build.state::<CaptureManager>();
             check_serial(&mut *registry(&manager)?, serial)?;
-            let window = build_overlay(&app_for_build, label, &session_id, monitor)?;
+            if app_for_build.get_webview_window(label).is_some() {
+                continue;
+            }
+            let window = build_overlay(&app_for_build, label)?;
             if check_serial(&mut *registry(&manager)?, serial).is_err() {
                 let _ = window.destroy();
                 return Err(no_session());
@@ -538,24 +555,26 @@ async fn prepare(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
                 .overlay_labels
                 .clone()
         };
-        let mut windows = Vec::with_capacity(displays.len());
         for (label, display) in labels.iter().zip(&displays) {
             let window = app.get_webview_window(label).ok_or_else(no_session)?;
             desktop::position_selection(&window, display.bounds)?;
-            windows.push(window);
         }
-        let snapshot =
-            check_serial(&mut *registry(&manager)?, serial)?.start_selection(Instant::now())?;
-        publish(app, &snapshot, &labels);
-        let focus_index = desktop::focused_display(&displays);
-        for (index, window) in windows.iter().enumerate() {
-            if index != focus_index {
-                desktop::present_overlay(window, false)?;
+        for (label, window) in app.webview_windows() {
+            if label.starts_with("capture-")
+                && !labels.iter().any(|active| active == &label)
+                && let Ok(handle) = window.hwnd()
+            {
+                let _ = desktop::set_visibility(handle.0, false);
             }
         }
-        if let Some(focused) = windows.get(focus_index) {
-            desktop::present_overlay(focused, true)?;
-        }
+        let focus_index = desktop::focused_display(&displays);
+        let snapshot = {
+            let mut registered = registry(&manager)?;
+            let active = check_serial(&mut registered, serial)?;
+            active.focus_index = focus_index;
+            active.start_selection(Instant::now())?
+        };
+        publish(app, &snapshot, &labels);
         Ok(())
     })
     .await
@@ -692,6 +711,22 @@ pub(crate) fn capture_get(
     }
 }
 
+#[tauri::command]
+pub(crate) fn capture_overlay_get(
+    window: WebviewWindow,
+) -> Result<Option<CaptureSnapshot>, CommandError> {
+    if !window.label().starts_with("capture-") {
+        return Err(CommandError::denied("此窗口不是截图选区窗口。"));
+    }
+    let manager = window.state::<CaptureManager>();
+    let registered = registry(&manager)?;
+    Ok(registered
+        .active
+        .as_ref()
+        .filter(|active| active.owns(window.label()))
+        .map(|active| active.snapshot.clone()))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SelectionReadyRequest {
@@ -707,14 +742,21 @@ pub(crate) async fn capture_selection_ready(
     let label = window.label().to_owned();
     with_main(window.app_handle(), move |app| {
         let manager = app.state::<CaptureManager>();
-        {
+        let (focus, newly_revealed) = {
             let mut registered = registry(&manager)?;
-            edit_active(&mut registered, &request.session_id)?
-                .selection_ready(&label, request.expected_revision)?;
+            let active = edit_active(&mut registered, &request.session_id)?;
+            let (index, newly_revealed) =
+                active.reveal_overlay(&label, request.expected_revision)?;
+            (
+                active.snapshot.state == Phase::Selecting && index == active.focus_index,
+                newly_revealed,
+            )
+        };
+        let window = app.get_webview_window(&label).ok_or_else(no_session)?;
+        if newly_revealed {
+            desktop::present_overlay(&window, focus)?;
         }
-        if let Some(window) = app.get_webview_window(&label) {
-            desktop::repaint_selection(&window);
-        }
+        desktop::repaint_selection(&window);
         Ok(())
     })
     .await
@@ -765,8 +807,7 @@ pub(crate) async fn capture_read(
     let app = window.app_handle().clone();
     let label = window.label().to_owned();
     let session_id = request.session_id;
-    let max_edge = request.max_edge_px.min(MAX_PREVIEW_EDGE);
-    let encoded = async_runtime::spawn_blocking(move || {
+    let bmp = async_runtime::spawn_blocking(move || {
         let manager = app.state::<CaptureManager>();
         manager
             .previews
@@ -775,35 +816,14 @@ pub(crate) async fn capture_read(
             })
             .map_err(|_| CommandError::busy("正在读取截图预览，请稍候。"))?;
         let _permit = PreviewPermit(&manager.previews);
-        let source = &frozen.frames[bound_index];
-        let dimensions = frozen.displays[bound_index].bounds.scaled(max_edge);
-        let resized;
-        let source = if source.dimensions() == dimensions {
-            source
-        } else {
-            resized = imageops::resize(
-                source,
-                dimensions.0,
-                dimensions.1,
-                imageops::FilterType::Triangle,
-            );
-            &resized
-        };
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
-            .write_image(
-                source.as_raw(),
-                source.width(),
-                source.height(),
-                ExtendedColorType::Rgba8,
-            )
-            .map_err(|_| CommandError::io("无法编码截图预览。"))?;
+        let source = frozen.frames.get(bound_index).ok_or_else(no_session)?;
+        let bmp = source.bmp_bytes();
         edit_active(&mut *registry(&manager)?, &session_id)?.authorize(&label, false)?;
-        Ok::<_, CommandError>(png)
+        Ok::<_, CommandError>(bmp)
     })
     .await
     .map_err(|_| CommandError::io("截图预览任务异常退出。"))??;
-    Ok(Response::new(encoded))
+    Ok(Response::new(bmp))
 }
 
 #[derive(Deserialize)]
@@ -849,6 +869,8 @@ pub(crate) fn capture_update(
 pub(crate) struct CommitRequest {
     session_id: String,
     expected_revision: u64,
+    topology_epoch: u64,
+    selection: Rect,
 }
 
 #[tauri::command]
@@ -861,15 +883,17 @@ pub(crate) async fn capture_commit(
         let mut registered = registry(&manager)?;
         let active = edit_active(&mut registered, &request.session_id)?;
         active.authorize(window.label(), false)?;
+        if active.snapshot.topology_epoch != request.topology_epoch {
+            return Err(display_changed());
+        }
         active.expect(Phase::Selecting, request.expected_revision)?;
         if active.snapshot.purpose == CapturePurpose::Recording {
             return Err(CommandError::invalid("请使用当前选区准备录屏。"));
         }
-        let selection = active
-            .snapshot
-            .selection
-            .ok_or_else(|| CommandError::invalid("请先框选截图区域。"))?;
         let frozen = active.frozen.clone().ok_or_else(no_session)?;
+        desktop::selection_valid(request.selection, &frozen.displays)?;
+        active.snapshot.selection = Some(request.selection);
+        let selection = request.selection;
         active.committing = true;
         (active.serial, frozen, selection)
     };
@@ -1010,9 +1034,21 @@ pub(crate) async fn capabilities(window: WebviewWindow) -> Result<serde_json::Va
         return Err(CommandError::denied("此窗口不能读取工具箱能力。"));
     }
     let app = window.app_handle().clone();
-    async_runtime::spawn_blocking(move || detect_capabilities(&app))
-        .await
-        .map_err(|_| CommandError::unavailable("无法读取工具箱能力。"))
+    async_runtime::spawn_blocking(move || {
+        let manager = app.state::<CaptureManager>();
+        let mut cached = manager
+            .capabilities
+            .lock()
+            .map_err(|_| CommandError::unavailable("无法读取工具箱能力。"))?;
+        if let Some(value) = cached.as_ref() {
+            return Ok(value.clone());
+        }
+        let value = detect_capabilities(&app);
+        *cached = Some(value.clone());
+        Ok(value)
+    })
+    .await
+    .map_err(|_| CommandError::unavailable("无法读取工具箱能力。"))?
 }
 
 fn detect_capabilities(app: &AppHandle) -> serde_json::Value {
@@ -1088,28 +1124,42 @@ mod tests {
     }
 
     #[test]
-    fn only_the_current_selecting_overlay_can_request_a_repaint() {
+    fn only_the_bound_overlay_can_be_revealed_during_an_active_session() {
         let now = Instant::now();
         let mut session = CaptureSession::new(1, now, CapturePurpose::Screenshot);
-        let label = "capture-1-0";
+        let label = "capture-0";
         session.overlay_labels.push(label.to_owned());
-        assert!(session.selection_ready(label, 1).is_err());
+        session.overlay_labels.push("capture-1".to_owned());
+        assert!(session.reveal_overlay(label, 1).is_err());
 
         let ready = session.start_selection(now).unwrap();
-        assert!(session.selection_ready(label, ready.revision).is_ok());
-        assert!(session.selection_ready("main", ready.revision).is_err());
+        assert_eq!(session.reveal_overlay(label, ready.revision), Ok((0, true)));
+        assert_eq!(
+            session.reveal_overlay(label, ready.revision),
+            Ok((0, false))
+        );
+        assert!(session.reveal_overlay("main", ready.revision).is_err());
+        assert!(session.reveal_overlay("capture-2", ready.revision).is_err());
+        assert!(session.reveal_overlay(label, ready.revision + 1).is_err());
+
+        session.snapshot.revision += 1;
+        assert_eq!(
+            session.reveal_overlay("capture-1", ready.revision),
+            Ok((1, true))
+        );
+
+        session.snapshot.state = Phase::Editing;
         assert!(
             session
-                .selection_ready("capture-2-0", ready.revision)
+                .reveal_overlay("capture-0", session.snapshot.revision)
+                .is_ok()
+        );
+        session.snapshot.state = Phase::Finished;
+        assert!(
+            session
+                .reveal_overlay("capture-0", session.snapshot.revision)
                 .is_err()
         );
-        assert!(session.selection_ready(label, ready.revision - 1).is_err());
-
-        session.committing = true;
-        assert!(session.selection_ready(label, ready.revision).is_err());
-        session.committing = false;
-        session.snapshot.state = Phase::Editing;
-        assert!(session.selection_ready(label, ready.revision).is_err());
     }
 
     #[test]

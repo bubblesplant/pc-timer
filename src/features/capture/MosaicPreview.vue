@@ -1,13 +1,15 @@
 <script setup vapor lang="ts">
 import type { Point, Rect } from '../toolbox/toolboxApi'
 import { useTemplateRef, watchEffect } from 'vue'
+import type { PreviewElement } from './previewElement'
+import { previewHeight, previewWidth } from './previewElement'
 
 type MosaicDraft =
   | { kind: 'brush'; points: Point[]; widthPx: number }
   | { kind: 'rectangle'; bounds: Rect }
 
 const props = defineProps<{
-  source: HTMLImageElement
+  source: PreviewElement
   imageWidth: number
   imageHeight: number
   draft: MosaicDraft
@@ -16,32 +18,33 @@ const props = defineProps<{
 
 const surface = useTemplateRef<HTMLCanvasElement>('preview')
 const grid = document.createElement('canvas')
-let gridSource = ''
+let gridSource: PreviewElement | null = null
 let gridBlockSize = 0
 
 watchEffect(
   (cleanup) => {
     const canvas = surface.value
     const { source, imageWidth, imageHeight, draft, blockSizePx } = props
-    if (!canvas || !source.naturalWidth || (draft.kind === 'brush' && draft.points.length < 2))
-      return
+    const sourceWidth = source ? previewWidth(source) : 0
+    const sourceHeight = source ? previewHeight(source) : 0
+    if (!canvas || !sourceWidth || (draft.kind === 'brush' && draft.points.length < 2)) return
 
     const frame = window.requestAnimationFrame(() => {
       const context = canvas.getContext('2d')
       if (!context) return
-      if (gridSource !== source.src || gridBlockSize !== blockSizePx) {
+      if (gridSource !== source || gridBlockSize !== blockSizePx) {
         grid.width = Math.ceil(imageWidth / blockSizePx)
         grid.height = Math.ceil(imageHeight / blockSizePx)
         const cells = grid.getContext('2d')
         if (!cells) return
         cells.imageSmoothingQuality = 'high'
         cells.drawImage(source, 0, 0, grid.width, grid.height)
-        gridSource = source.src
+        gridSource = source
         gridBlockSize = blockSizePx
       }
 
-      if (canvas.width !== source.naturalWidth) canvas.width = source.naturalWidth
-      if (canvas.height !== source.naturalHeight) canvas.height = source.naturalHeight
+      if (canvas.width !== sourceWidth) canvas.width = sourceWidth
+      if (canvas.height !== sourceHeight) canvas.height = sourceHeight
       context.clearRect(0, 0, canvas.width, canvas.height)
       context.save()
       context.scale(canvas.width / imageWidth, canvas.height / imageHeight)

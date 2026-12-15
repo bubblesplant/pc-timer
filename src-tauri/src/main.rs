@@ -52,6 +52,7 @@ fn main() {
             capture::capabilities,
             capture::capture_begin,
             capture::capture_get,
+            capture::capture_overlay_get,
             capture::capture_selection_ready,
             capture::capture_read,
             capture::capture_update,

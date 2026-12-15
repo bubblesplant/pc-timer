@@ -7,6 +7,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-capture-get",
+    "allow-capture-overlay-get",
     "allow-capture-selection-ready",
     "allow-capture-read",
     "allow-capture-update",

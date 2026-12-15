@@ -146,10 +146,14 @@ export function activeJob<Result>(snapshot: JobSnapshot<Result>) {
   return snapshot.state === 'queued' || snapshot.state === 'running'
 }
 
-async function pngObjectUrl(command: string, request: Record<string, unknown>) {
+async function objectUrl(command: string, request: Record<string, unknown>, type: string) {
   const bytes = await toolboxRequest<ArrayBuffer | Uint8Array>(command, request)
   const buffer = bytes instanceof ArrayBuffer ? bytes : Uint8Array.from(bytes).buffer
-  return URL.createObjectURL(new Blob([buffer], { type: 'image/png' }))
+  return URL.createObjectURL(new Blob([buffer], { type }))
+}
+
+function pngObjectUrl(command: string, request: Record<string, unknown>) {
+  return objectUrl(command, request, 'image/png')
 }
 
 export function readImageUrl(
@@ -162,7 +166,7 @@ export function readImageUrl(
 }
 
 export function readCaptureUrl(sessionId: string, monitorId: string, maxEdgePx: number) {
-  return pngObjectUrl('capture_read', { sessionId, monitorId, maxEdgePx })
+  return objectUrl('capture_read', { sessionId, monitorId, maxEdgePx }, 'image/bmp')
 }
 
 export function readLongshotUrl(

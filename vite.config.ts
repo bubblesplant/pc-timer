@@ -1,3 +1,4 @@
+import { fileURLToPath, URL } from 'node:url'
 import Vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite-plus'
 
@@ -10,6 +11,14 @@ export default defineConfig({
     strictPort: true,
     watch: {
       ignored: ['**/src-tauri/**'],
+    },
+  },
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL('./index.html', import.meta.url)),
+        capture: fileURLToPath(new URL('./capture.html', import.meta.url)),
+      },
     },
   },
   fmt: {

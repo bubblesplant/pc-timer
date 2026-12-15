@@ -2,7 +2,17 @@
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import type { Capabilities, CaptureSnapshot, ImageRef, Point, Rect } from '../toolbox/toolboxApi'
 import type { ScrollAxis } from './captureMedia'
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import {
+  computed,
+  nextTick,
+  onMounted,
+  onUnmounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue'
 import {
   activeCapture,
   readCaptureUrl,
@@ -15,14 +25,16 @@ import { clamp, clientToScreen, fitCaptureImage, rectBetween, screenToClient } f
 import ImageEditor from './ImageEditor.vue'
 import { useWheelSteps } from './useAnnotationSizing'
 import { useCaptureMedia } from './useCaptureMedia'
-import { usePngPreview } from './usePngPreview'
+import type { LocalImagePreview } from './previewElement'
+import { decodePngPreview, usePngPreview } from './usePngPreview'
 
 interface SelectionDrag {
   pointerId: number
   start: Point
 }
 
-const props = defineProps<{ sessionId: string; monitorId: string }>()
+const monitorMatch = /^capture-(\d+)$/.exec(getCurrentWindow().label)
+const monitorId = monitorMatch ? `monitor-${monitorMatch[1]}` : ''
 const previewRetryDelays = [120, 240, 480, 800, 1_200]
 const snapshot = shallowRef<CaptureSnapshot | null>(null)
 const capabilities = shallowRef<Capabilities | null>(null)
@@ -32,6 +44,8 @@ const selection = shallowRef<Rect | null>(null)
 const selectionStrokeWidth = ref(2)
 const readWheel = useWheelSteps()
 const editedImage = shallowRef<ImageRef | null>(null)
+const localPreview = shallowRef<LocalImagePreview | null>(null)
+const frozenImage = useTemplateRef<HTMLImageElement>('frozen')
 const drag = shallowRef<SelectionDrag | null>(null)
 const { url: preview, replace: replacePreview } = usePngPreview()
 const submitting = ref(false)
@@ -61,8 +75,14 @@ const longshotUnavailable = computed(() => {
 })
 const viewport = shallowRef({ width: window.innerWidth, height: window.innerHeight })
 const monitor = computed(() =>
-  snapshot.value?.monitors.find((display) => display.monitorId === props.monitorId),
+  snapshot.value?.monitors.find((display) => display.monitorId === monitorId),
 )
+const previewTarget = computed(() => {
+  const current = snapshot.value
+  if (!current || !monitor.value) return ''
+  if (current.state !== 'selecting' && current.state !== 'editing') return ''
+  return `${current.sessionId}:${current.topologyEpoch}`
+})
 const recordingOnly = computed(() => snapshot.value?.purpose === 'recording')
 const collageCapture = computed(() => snapshot.value?.purpose === 'collage')
 const canSelect = computed(() => snapshot.value?.state === 'selecting' && Boolean(monitor.value))
@@ -111,6 +131,38 @@ const selectionStyle = computed(() => {
     height: `${rect.height}px`,
   }
 })
+const maskPanels = computed(() => {
+  const rect = displayRect.value
+  if (!rect) return null
+  const width = viewport.value.width
+  const height = viewport.value.height
+  const left = Math.max(0, rect.x)
+  const top = Math.max(0, rect.y)
+  const right = Math.max(0, Math.min(width, rect.x + rect.width))
+  const bottom = Math.max(0, Math.min(height, rect.y + rect.height))
+  const innerHeight = Math.max(0, bottom - top)
+  return {
+    top: { left: '0px', top: '0px', width: `${width}px`, height: `${top}px` },
+    left: { left: '0px', top: `${top}px`, width: `${left}px`, height: `${innerHeight}px` },
+    right: {
+      left: `${right}px`,
+      top: `${top}px`,
+      width: `${Math.max(0, width - right)}px`,
+      height: `${innerHeight}px`,
+    },
+    bottom: {
+      left: '0px',
+      top: `${bottom}px`,
+      width: `${width}px`,
+      height: `${Math.max(0, height - bottom)}px`,
+    },
+  }
+})
+const selectionLabel = computed(() => {
+  const rect = selection.value
+  return rect ? `${rect.width} × ${rect.height}` : ''
+})
+const dimensionsInside = computed(() => (displayRect.value?.y ?? 0) < 27)
 const status = computed(() => {
   if (error.value) return error.value
   if (mediaError.value) return mediaError.value
@@ -125,18 +177,62 @@ const status = computed(() => {
     ? '正在关闭截图…'
     : '正在准备桌面选区…'
 })
+const showStatus = computed(
+  () => Boolean(status.value) && Boolean(snapshot.value && activeCapture(snapshot.value)),
+)
 
 let mounted = false
 let unlisten: UnlistenFn | undefined
 let previewRevision = 0
+let readySession = ''
+let dragFrame = 0
+let queuedDragPoint: Point | null = null
+
+function clearDragFrame() {
+  if (dragFrame) {
+    window.cancelAnimationFrame(dragFrame)
+    dragFrame = 0
+  }
+  queuedDragPoint = null
+}
+
+function resetSession() {
+  media.reset()
+  replacePreview()
+  previewRevision++
+  readySession = ''
+  clearDragFrame()
+  selection.value = null
+  editedImage.value = null
+  localPreview.value = null
+  drag.value = null
+  submitting.value = false
+  pending.value = null
+  error.value = ''
+}
 
 function accept(next: CaptureSnapshot) {
-  if (!mounted || next.sessionId !== props.sessionId) return
-  if (snapshot.value && next.revision <= snapshot.value.revision) return
+  if (!mounted) return
+  const current = snapshot.value
+  if (current) {
+    if (next.topologyEpoch < current.topologyEpoch) return
+    if (next.topologyEpoch === current.topologyEpoch) {
+      if (next.sessionId !== current.sessionId || next.revision <= current.revision) return
+    } else {
+      resetSession()
+    }
+  }
   snapshot.value = next
   if (!activeCapture(next)) {
     media.reset()
     replacePreview()
+    previewRevision++
+    readySession = ''
+    clearDragFrame()
+    drag.value = null
+    selection.value = null
+    editedImage.value = null
+    localPreview.value = null
   }
   if (
     next.state === 'editing' &&
@@ -149,28 +245,70 @@ function accept(next: CaptureSnapshot) {
 }
 
 async function getSnapshot() {
-  accept(await toolboxRequest<CaptureSnapshot>('capture_get', { sessionId: props.sessionId }))
+  const next = await toolboxRequest<CaptureSnapshot | null>('capture_overlay_get')
+  if (next) accept(next)
+}
+
+async function announceReady(sequence: number, sessionId: string) {
+  await nextTick()
+  const current = snapshot.value
+  if (
+    !mounted ||
+    sequence !== previewRevision ||
+    !current ||
+    current.sessionId !== sessionId ||
+    !activeCapture(current) ||
+    current.state === 'preparing' ||
+    mediaMode.value ||
+    readySession === sessionId
+  )
+    return
+  readySession = sessionId
+  try {
+    await toolboxRequest<void>('capture_selection_ready', {
+      sessionId,
+      expectedRevision: current.revision,
+    })
+  } catch {
+    if (readySession === sessionId) readySession = ''
+  }
 }
 
 async function loadPreview() {
+  const initial = snapshot.value
   const display = monitor.value
-  if (!display) return
+  if (!initial || !display) return
+  const sessionId = initial.sessionId
   const sequence = ++previewRevision
   const current = () =>
     mounted &&
     sequence === previewRevision &&
-    snapshot.value !== null &&
+    snapshot.value?.sessionId === sessionId &&
     activeCapture(snapshot.value)
   let attempts = 0
   while (current()) {
     try {
       const url = await readCaptureUrl(
-        props.sessionId,
-        props.monitorId,
+        sessionId,
+        display.monitorId,
         Math.max(display.previewWidthPx, display.previewHeightPx),
       )
-      replacePreview(url, current())
-      return
+      if (!current()) {
+        URL.revokeObjectURL(url)
+        return
+      }
+      try {
+        await decodePngPreview(url)
+      } catch (failure) {
+        if (current()) error.value = toolboxError(failure, '无法读取冻结画面。')
+        break
+      }
+      if (!current()) {
+        URL.revokeObjectURL(url)
+        return
+      }
+      replacePreview(url, true)
+      break
     } catch (failure) {
       if (!current()) return
       const delay = previewRetryDelays[attempts]
@@ -182,34 +320,18 @@ async function loadPreview() {
         !('retryable' in failure && failure.retryable === true)
       ) {
         error.value = toolboxError(failure, '无法读取冻结画面。')
-        return
+        break
       }
       attempts++
       await new Promise<void>((resolve) => window.setTimeout(resolve, delay))
     }
   }
+  if (current()) await announceReady(sequence, sessionId)
 }
 
-watch(
-  canSelect,
-  (ready) => {
-    const current = snapshot.value
-    if (!ready || !mounted || mediaMode.value || pending.value || current?.state !== 'selecting')
-      return
-    void toolboxRequest<void>('capture_selection_ready', {
-      sessionId: props.sessionId,
-      expectedRevision: current.revision,
-    }).catch(() => undefined)
-  },
-  { flush: 'post' },
-)
-
-watch(
-  () => monitor.value?.monitorId,
-  (id) => {
-    if (id) void loadPreview()
-  },
-)
+watch(previewTarget, (target, previous) => {
+  if (target && target !== previous) void loadPreview()
+})
 
 function screenPoint(event: PointerEvent) {
   if (!monitor.value) return null
@@ -227,6 +349,7 @@ function beginDrag(event: PointerEvent) {
   if (!start) return
   error.value = ''
   if (mediaError.value) media.reset()
+  clearDragFrame()
   drag.value = { pointerId: event.pointerId, start }
   selection.value = rectBetween(start, start)
   const surface = event.currentTarget as HTMLElement
@@ -234,11 +357,22 @@ function beginDrag(event: PointerEvent) {
   event.preventDefault()
 }
 
+function flushDragFrame() {
+  dragFrame = 0
+  const current = drag.value
+  const point = queuedDragPoint
+  queuedDragPoint = null
+  if (!current || !point) return
+  selection.value = rectBetween(current.start, point)
+}
+
 function updateDrag(event: PointerEvent) {
   const current = drag.value
   if (!current || current.pointerId !== event.pointerId) return
   const point = screenPoint(event)
-  if (point) selection.value = rectBetween(current.start, point)
+  if (!point) return
+  queuedDragPoint = point
+  if (!dragFrame) dragFrame = window.requestAnimationFrame(flushDragFrame)
 }
 
 function resizeSelectionStroke(event: WheelEvent) {
@@ -248,51 +382,106 @@ function resizeSelectionStroke(event: WheelEvent) {
   if (direction) selectionStrokeWidth.value = clamp(selectionStrokeWidth.value + direction, 1, 8)
 }
 
+function cropFrozen(rectangle: Rect) {
+  const source = frozenImage.value
+  const display = monitor.value
+  if (!source?.naturalWidth || !source.naturalHeight || !display) return null
+  const bounds = display.boundsPx
+  const scaleX = source.naturalWidth / bounds.width
+  const scaleY = source.naturalHeight / bounds.height
+  const x = Math.round((rectangle.x - bounds.x) * scaleX)
+  const y = Math.round((rectangle.y - bounds.y) * scaleY)
+  const width = Math.round(rectangle.width * scaleX)
+  const height = Math.round(rectangle.height * scaleY)
+  const sx = Math.max(0, Math.min(x, source.naturalWidth - 1))
+  const sy = Math.max(0, Math.min(y, source.naturalHeight - 1))
+  const sw = Math.min(width, source.naturalWidth - sx)
+  const sh = Math.min(height, source.naturalHeight - sy)
+  if (sw <= 0 || sh <= 0) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = sw
+  canvas.height = sh
+  const context = canvas.getContext('2d')
+  if (!context) return null
+  context.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh)
+  return canvas
+}
+
 function endDrag(event: PointerEvent) {
-  if (drag.value?.pointerId !== event.pointerId) return
-  updateDrag(event)
+  const current = drag.value
+  if (current?.pointerId !== event.pointerId) return
+  clearDragFrame()
+  const point = screenPoint(event)
+  if (point) selection.value = rectBetween(current.start, point)
   drag.value = null
   const rectangle = selection.value
   if (!rectangle?.width || !rectangle.height) {
     selection.value = null
     return
   }
-  void submitSelection(rectangle)
+  const local = recordingOnly.value ? null : cropFrozen(rectangle)
+  void submitSelection(rectangle, local)
 }
 
 function discardDrag(event?: PointerEvent) {
   if (!drag.value || (event && drag.value.pointerId !== event.pointerId)) return
+  clearDragFrame()
   drag.value = null
   selection.value = null
 }
 
-async function submitSelection(rectangle: Rect) {
+async function submitSelection(rectangle: Rect, localCrop: HTMLCanvasElement | null = null) {
   const current = snapshot.value
   if (!canSelect.value || !current || submitting.value || pending.value) return
+  const sessionId = current.sessionId
+  const purpose = current.purpose
   submitting.value = true
   try {
-    const updated = await toolboxRequest<CaptureSnapshot>('capture_update', {
-      sessionId: props.sessionId,
-      expectedRevision: current.revision,
-      topologyEpoch: current.topologyEpoch,
-      selection: rectangle,
-    })
-    accept(updated)
-    if (!mounted || pending.value || snapshot.value?.state !== 'selecting') return
-    if (snapshot.value.revision !== updated.revision) throw new Error('选区已变化，请重新框选。')
-    if (current.purpose === 'recording') {
+    if (purpose === 'recording') {
+      const updated = await toolboxRequest<CaptureSnapshot>('capture_update', {
+        sessionId,
+        expectedRevision: current.revision,
+        topologyEpoch: current.topologyEpoch,
+        selection: rectangle,
+      })
+      accept(updated)
+      if (
+        !mounted ||
+        pending.value ||
+        snapshot.value?.state !== 'selecting' ||
+        snapshot.value.sessionId !== sessionId
+      )
+        return
+      if (snapshot.value.revision !== updated.revision) throw new Error('选区已变化，请重新框选。')
       await media.prepareRecording()
       if (mediaSession.value?.kind === 'recording') selection.value = null
       return
     }
-    accept(
-      await toolboxRequest<CaptureSnapshot>('capture_commit', {
-        sessionId: props.sessionId,
-        expectedRevision: updated.revision,
-      }),
-    )
+    const updated = await toolboxRequest<CaptureSnapshot>('capture_commit', {
+      sessionId,
+      expectedRevision: current.revision,
+      topologyEpoch: current.topologyEpoch,
+      selection: rectangle,
+    })
+    const image = updated.state === 'editing' ? updated.image : null
+    const pendingPreview: LocalImagePreview | null =
+      image && localCrop && image.widthPx === localCrop.width && image.heightPx === localCrop.height
+        ? { image, element: localCrop }
+        : null
+    localPreview.value = pendingPreview
+    accept(updated)
+    if (pendingPreview) {
+      await nextTick()
+      if (localPreview.value === pendingPreview) localPreview.value = null
+    }
   } catch (failure) {
-    if (mounted && !pending.value && snapshot.value?.state === 'selecting') {
+    localPreview.value = null
+    if (
+      mounted &&
+      !pending.value &&
+      snapshot.value?.state === 'selecting' &&
+      snapshot.value.sessionId === sessionId
+    ) {
       selection.value = null
       error.value = toolboxError(failure, '无法使用当前选区，请重新框选。')
       await getSnapshot().catch(() => undefined)
@@ -302,15 +491,21 @@ async function submitSelection(rectangle: Rect) {
   }
 }
 
+function onEdited(image: ImageRef) {
+  editedImage.value = image
+  localPreview.value = null
+}
+
 async function finish(image: ImageRef, destination: 'workspace' | 'collage' = 'workspace') {
   const current = snapshot.value
   if (pending.value || mediaMode.value || mediaAction.value || current?.state !== 'editing') return
+  const sessionId = current.sessionId
   pending.value = 'finish'
   error.value = ''
   try {
     accept(
       await toolboxRequest<CaptureSnapshot>('capture_finish', {
-        sessionId: props.sessionId,
+        sessionId,
         expectedRevision: current.revision,
         image,
         destination,
@@ -325,18 +520,21 @@ async function finish(image: ImageRef, destination: 'workspace' | 'collage' = 'w
 }
 
 async function cancel() {
+  const current = snapshot.value
   const preparingRecording = mediaAction.value === 'prepare-recording' && !mediaSession.value
   if (
+    !current ||
     pending.value ||
     (!preparingRecording && (mediaMode.value || mediaAction.value)) ||
-    (snapshot.value && !activeCapture(snapshot.value))
+    !activeCapture(current)
   )
     return
-  pending.value = snapshot.value?.state === 'editing' ? 'cancel' : 'cancel-selection'
+  const sessionId = current.sessionId
+  pending.value = current.state === 'editing' ? 'cancel' : 'cancel-selection'
   discardDrag()
   error.value = ''
   try {
-    accept(await toolboxRequest<CaptureSnapshot>('capture_cancel', { sessionId: props.sessionId }))
+    accept(await toolboxRequest<CaptureSnapshot>('capture_cancel', { sessionId }))
   } catch (failure) {
     if (mounted) error.value = toolboxError(failure, '无法关闭截图，请重试。')
   } finally {
@@ -418,6 +616,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   mounted = false
+  clearDragFrame()
   window.removeEventListener('resize', resize)
   window.removeEventListener('keydown', handleKey)
   unlisten?.()
@@ -455,9 +654,16 @@ onUnmounted(() => {
       @retry="media.retry"
     />
     <template v-else>
-      <img v-if="preview" class="capture-frozen" :src="preview" alt="" draggable="false" />
+      <img
+        v-if="preview"
+        ref="frozen"
+        class="capture-frozen"
+        :src="preview"
+        alt=""
+        draggable="false"
+      />
       <div
-        v-if="canSelect"
+        v-if="preview && canSelect"
         class="capture-selection"
         @pointerdown="beginDrag"
         @pointermove="updateDrag"
@@ -466,24 +672,29 @@ onUnmounted(() => {
         @lostpointercapture="discardDrag"
         @wheel="resizeSelectionStroke"
       >
-        <div v-if="selection && displayRect" class="selection-box" :style="selectionStyle">
-          <span class="selection-dimensions" :class="{ 'inside-box': displayRect.y < 27 }">
-            {{ selection.width }} × {{ selection.height }}
+        <template v-if="maskPanels">
+          <div class="selection-mask" :style="maskPanels.top" />
+          <div class="selection-mask" :style="maskPanels.left" />
+          <div class="selection-mask" :style="maskPanels.right" />
+          <div class="selection-mask" :style="maskPanels.bottom" />
+          <div class="selection-box" :style="selectionStyle">
+            <span class="selection-dimensions" :class="{ 'inside-box': dimensionsInside }">
+              {{ selectionLabel }}
+            </span>
+          </div>
+        </template>
+        <template v-else>
+          <div class="capture-dim" />
+          <span v-if="recordingOnly" class="capture-instructions">
+            拖动框选录屏区域，松手后点击「开始录制」 · Esc 取消
           </span>
-        </div>
-        <span v-else-if="recordingOnly" class="capture-instructions">
-          拖动框选录屏区域，松手后点击「开始录制」 · Esc 取消
-        </span>
-        <span v-else-if="collageCapture" class="capture-instructions">
-          拖动框选图片区域，松手后点击「加入拼图」 · Esc 取消
-        </span>
-        <span v-else class="capture-instructions">
-          {{
-            preview
-              ? '拖动框选 · 按住左键滚轮调边框粗细 · 松手后编辑 · Esc 取消'
-              : '正在读取桌面预览…'
-          }}
-        </span>
+          <span v-else-if="collageCapture" class="capture-instructions">
+            拖动框选图片区域，松手后点击「加入拼图」 · Esc 取消
+          </span>
+          <span v-else class="capture-instructions">
+            拖动框选 · 按住左键滚轮调边框粗细 · 松手后编辑 · Esc 取消
+          </span>
+        </template>
       </div>
 
       <ImageEditor
@@ -509,7 +720,8 @@ onUnmounted(() => {
             : true
         "
         :finishing="Boolean(pending || mediaAction)"
-        @edit="editedImage = $event"
+        :local-preview="localPreview"
+        @edit="onEdited"
         @finish="finish"
         @collage="finish($event, 'collage')"
         @close="cancel"
@@ -517,7 +729,7 @@ onUnmounted(() => {
         @record="prepareRecording"
       />
 
-      <div v-if="status" class="capture-toast" role="status">
+      <div v-if="showStatus" class="capture-toast" role="status">
         <span>{{ status }}</span>
         <button
           v-if="(error || mediaError) && (!snapshot || activeCapture(snapshot))"
@@ -538,7 +750,7 @@ onUnmounted(() => {
   position: fixed;
   inset: 0;
   overflow: hidden;
-  background: #1b172f;
+  background: transparent;
   user-select: none;
 }
 
@@ -549,11 +761,6 @@ onUnmounted(() => {
 
 .capture-overlay.is-live:not(.is-longshot) {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-}
-
-:global(body:has(.capture-overlay.is-live)) {
-  min-width: 0;
-  overflow: hidden;
 }
 
 .capture-frozen,
@@ -575,23 +782,29 @@ onUnmounted(() => {
   touch-action: none;
 }
 
-.capture-selection:not(:has(.selection-box)) {
+.capture-dim {
+  position: absolute;
+  inset: 0;
   background: #1c12244f;
+  pointer-events: none;
+}
+
+.selection-mask {
+  position: absolute;
+  background: #19142d8a;
+  pointer-events: none;
 }
 
 .selection-box {
   position: absolute;
-  box-shadow:
-    inset 0 0 0 var(--selection-stroke-width) var(--selection),
-    0 0 0 200vmax #19142d8a;
+  box-shadow: inset 0 0 0 var(--selection-stroke-width) var(--selection);
   pointer-events: none;
 }
 
 .is-recording-selection .selection-box {
   box-shadow:
     inset 0 0 0 var(--selection-stroke-width) #ff8c76,
-    inset 0 0 0 calc(var(--selection-stroke-width) + 1px) #6d1828,
-    0 0 0 200vmax #19142d8a;
+    inset 0 0 0 calc(var(--selection-stroke-width) + 1px) #6d1828;
 }
 
 .selection-dimensions {

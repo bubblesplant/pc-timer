@@ -11,6 +11,7 @@ fn main() {
         "capabilities",
         "capture_begin",
         "capture_get",
+        "capture_overlay_get",
         "capture_selection_ready",
         "capture_read",
         "capture_update",

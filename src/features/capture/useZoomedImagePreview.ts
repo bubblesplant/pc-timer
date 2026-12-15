@@ -2,8 +2,15 @@ import type { ImageRef } from '../toolbox/toolboxApi'
 import { computed, onScopeDispose, shallowRef, watch } from 'vue'
 import { readImageUrl, sameImage } from '../toolbox/toolboxApi'
 import { decodePngPreview, usePngPreview } from './usePngPreview'
+import type { PreviewElement } from './previewElement'
+import { previewHeight, previewWidth } from './previewElement'
 
 interface ImagePreview {
+  image: ImageRef
+  element: PreviewElement
+}
+
+interface DetailPreview {
   image: ImageRef
   element: HTMLImageElement
 }
@@ -13,7 +20,7 @@ export function useZoomedImagePreview(
   needsDetail: () => boolean,
 ) {
   const { replace } = usePngPreview()
-  const detail = shallowRef<ImagePreview | null>(null)
+  const detail = shallowRef<DetailPreview | null>(null)
   let requested: { image: ImageRef } | undefined
 
   watch(
@@ -27,7 +34,7 @@ export function useZoomedImagePreview(
       }
       if (!needed || !current || requested) return
       const { image, element } = current
-      if (element.naturalWidth >= image.widthPx && element.naturalHeight >= image.heightPx) return
+      if (previewWidth(element) >= image.widthPx && previewHeight(element) >= image.heightPx) return
 
       const request = { image }
       requested = request
