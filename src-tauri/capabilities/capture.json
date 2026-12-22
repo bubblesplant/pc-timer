@@ -9,6 +9,7 @@
     "allow-capture-get",
     "allow-capture-overlay-get",
     "allow-capture-selection-ready",
+    "allow-capture-track-selection",
     "allow-capture-read",
     "allow-capture-update",
     "allow-capture-commit",

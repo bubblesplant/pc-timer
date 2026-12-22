@@ -2,6 +2,7 @@ pub(crate) mod desktop;
 mod live;
 pub(crate) mod longshot;
 pub(crate) mod recording;
+pub(crate) mod selection;
 
 use std::{
     collections::HashSet,
@@ -89,6 +90,7 @@ pub(crate) struct CaptureSnapshot {
     topology_epoch: u64,
     monitors: Vec<MonitorSnapshot>,
     selection: Option<Rect>,
+    editor_monitor_id: Option<String>,
     image: Option<ImageRef>,
     error: Option<CommandError>,
 }
@@ -109,6 +111,7 @@ struct CaptureSession {
     overlay_labels: Vec<String>,
     frozen: Option<Arc<FrozenDesktop>>,
     hidden: Vec<HiddenWindow>,
+    tracking_selection: bool,
     committing: bool,
     live: Option<live::Lease>,
     focus_index: usize,
@@ -127,6 +130,7 @@ impl CaptureSession {
                 topology_epoch: serial,
                 monitors: Vec::new(),
                 selection: None,
+                editor_monitor_id: None,
                 image: None,
                 error: None,
             },
@@ -134,6 +138,7 @@ impl CaptureSession {
             overlay_labels: Vec::new(),
             frozen: None,
             hidden: Vec::new(),
+            tracking_selection: false,
             committing: false,
             live: None,
             focus_index: 0,
@@ -161,6 +166,14 @@ impl CaptureSession {
 
     fn owns(&self, label: &str) -> bool {
         self.overlay_labels.iter().any(|overlay| overlay == label)
+    }
+
+    fn overlay_monitor(&self, label: &str) -> Result<&MonitorSnapshot, CommandError> {
+        self.overlay_labels
+            .iter()
+            .position(|overlay| overlay == label)
+            .and_then(|index| self.snapshot.monitors.get(index))
+            .ok_or_else(|| CommandError::denied("此窗口不属于当前截图会话。"))
     }
 
     fn authorize(&self, label: &str, workspace_allowed: bool) -> Result<(), CommandError> {
@@ -340,14 +353,12 @@ fn hide_own_windows(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
 
 fn cleanup_windows(app: &AppHandle, ended: CaptureSession, focus_collage: bool) {
     for label in &ended.overlay_labels {
-        if let Some(window) = app.get_webview_window(label) {
-            if let Ok(handle) = window.hwnd() {
-                let _ = desktop::exclude_control(handle.0, false);
-            }
-            if window.hide().is_err()
-                && let Ok(handle) = window.hwnd()
-            {
-                let _ = desktop::set_visibility(handle.0, false);
+        if let Some(window) = app.get_webview_window(label)
+            && let Err(error) = desktop::hide_overlay(&window)
+        {
+            eprintln!("截图后未能隐藏选区窗口 {label}：{}", error.message);
+            if let Err(error) = window.destroy() {
+                eprintln!("截图后未能销毁选区窗口 {label}：{error}");
             }
         }
         release_image_owner(app, label);
@@ -878,11 +889,11 @@ pub(crate) async fn capture_commit(
     window: WebviewWindow,
     request: CommitRequest,
 ) -> Result<CaptureSnapshot, CommandError> {
-    let (serial, frozen, selection) = {
+    let (serial, frozen, selection, editor_monitor_id) = {
         let manager = window.state::<CaptureManager>();
         let mut registered = registry(&manager)?;
         let active = edit_active(&mut registered, &request.session_id)?;
-        active.authorize(window.label(), false)?;
+        let editor_monitor_id = active.overlay_monitor(window.label())?.monitor_id.clone();
         if active.snapshot.topology_epoch != request.topology_epoch {
             return Err(display_changed());
         }
@@ -895,7 +906,7 @@ pub(crate) async fn capture_commit(
         active.snapshot.selection = Some(request.selection);
         let selection = request.selection;
         active.committing = true;
-        (active.serial, frozen, selection)
+        (active.serial, frozen, selection, editor_monitor_id)
     };
     let image = async_runtime::spawn_blocking(move || {
         verify_display(&frozen.displays)?;
@@ -918,6 +929,7 @@ pub(crate) async fn capture_commit(
     active.committing = false;
     let image = store_image(app, image, &active.overlay_labels)?;
     active.snapshot.state = Phase::Editing;
+    active.snapshot.editor_monitor_id = Some(editor_monitor_id);
     active.snapshot.image = Some(image);
     active.snapshot.revision += 1;
     let snapshot = active.snapshot.clone();

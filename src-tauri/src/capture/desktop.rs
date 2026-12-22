@@ -1,4 +1,6 @@
 mod cursor;
+#[cfg(test)]
+mod overlay_tests;
 
 use std::{
     collections::HashSet,
@@ -514,6 +516,17 @@ pub(super) fn set_visibility(handle: HWND, visible: bool) -> Result<(), CommandE
     if (unsafe { IsWindowVisible(handle) } != 0) != visible {
         return Err(CommandError::io("无法切换工具箱窗口的可见性。"));
     }
+    Ok(())
+}
+
+pub(super) fn hide_overlay(window: &WebviewWindow) -> Result<(), CommandError> {
+    let _ = window.hide();
+    let handle = window
+        .hwnd()
+        .map_err(|_| CommandError::io("无法访问截图选区窗口。"))?
+        .0;
+    set_visibility(handle, false)?;
+    let _ = exclude_control(handle, false);
     Ok(())
 }
 

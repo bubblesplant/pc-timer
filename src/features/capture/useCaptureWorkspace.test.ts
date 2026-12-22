@@ -28,6 +28,7 @@ function snapshot(overrides: Partial<CaptureSnapshot> = {}): CaptureSnapshot {
     topologyEpoch: 1,
     monitors: [],
     selection: null,
+    editorMonitorId: null,
     image: null,
     error: null,
     ...overrides,

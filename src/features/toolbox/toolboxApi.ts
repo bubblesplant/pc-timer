@@ -46,6 +46,7 @@ export interface CaptureSnapshot {
   topologyEpoch: number
   monitors: MonitorSnapshot[]
   selection: Rect | null
+  editorMonitorId: string | null
   image: ImageRef | null
   error: CommandError | null
 }

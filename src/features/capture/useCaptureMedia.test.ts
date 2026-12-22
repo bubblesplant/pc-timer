@@ -24,6 +24,7 @@ const capture: CaptureSnapshot = {
   topologyEpoch: 1,
   monitors: [],
   selection: { x: 24, y: 30, width: 420, height: 320 },
+  editorMonitorId: 'monitor-0',
   image: { assetId: 'original', revision: 1, widthPx: 420, heightPx: 320 },
   error: null,
 }

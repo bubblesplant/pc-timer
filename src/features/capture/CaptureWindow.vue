@@ -31,6 +31,13 @@ import { decodePngPreview, usePngPreview } from './usePngPreview'
 interface SelectionDrag {
   pointerId: number
   start: Point
+  trackAcrossScreens: boolean
+}
+
+interface SelectionPreview {
+  sessionId: string
+  revision: number
+  selection: Rect | null
 }
 
 const monitorMatch = /^capture-(\d+)$/.exec(getCurrentWindow().label)
@@ -41,6 +48,7 @@ const capabilities = shallowRef<Capabilities | null>(null)
 const capabilityError = ref('')
 const connectionError = ref('')
 const selection = shallowRef<Rect | null>(null)
+const sharedSelection = shallowRef<Rect | null>(null)
 const selectionStrokeWidth = ref(2)
 const readWheel = useWheelSteps()
 const editedImage = shallowRef<ImageRef | null>(null)
@@ -86,22 +94,15 @@ const previewTarget = computed(() => {
 const recordingOnly = computed(() => snapshot.value?.purpose === 'recording')
 const collageCapture = computed(() => snapshot.value?.purpose === 'collage')
 const canSelect = computed(() => snapshot.value?.state === 'selecting' && Boolean(monitor.value))
+const dragSelection = computed(() => sharedSelection.value ?? selection.value)
 const displayRect = computed(() => {
-  const chosen = snapshot.value?.state === 'editing' ? snapshot.value.selection : selection.value
+  const chosen =
+    snapshot.value?.state === 'editing' ? snapshot.value.selection : dragSelection.value
   return chosen && monitor.value
     ? screenToClient(chosen, monitor.value.boundsPx, viewport.value)
     : null
 })
-const onThisScreen = computed(() => {
-  const rect = displayRect.value
-  return Boolean(
-    rect &&
-    rect.x >= -0.1 &&
-    rect.y >= -0.1 &&
-    rect.x + rect.width <= viewport.value.width + 0.1 &&
-    rect.y + rect.height <= viewport.value.height + 0.1,
-  )
-})
+const showEditor = computed(() => snapshot.value?.editorMonitorId === monitorId)
 const workArea = computed(() =>
   monitor.value
     ? screenToClient(monitor.value.workAreaPx, monitor.value.boundsPx, viewport.value)
@@ -136,30 +137,30 @@ const maskPanels = computed(() => {
   if (!rect) return null
   const width = viewport.value.width
   const height = viewport.value.height
-  const left = Math.max(0, rect.x)
-  const top = Math.max(0, rect.y)
-  const right = Math.max(0, Math.min(width, rect.x + rect.width))
-  const bottom = Math.max(0, Math.min(height, rect.y + rect.height))
-  const innerHeight = Math.max(0, bottom - top)
+  const left = clamp(rect.x, 0, width)
+  const top = clamp(rect.y, 0, height)
+  const right = clamp(rect.x + rect.width, 0, width)
+  const bottom = clamp(rect.y + rect.height, 0, height)
+  const innerHeight = bottom - top
   return {
     top: { left: '0px', top: '0px', width: `${width}px`, height: `${top}px` },
     left: { left: '0px', top: `${top}px`, width: `${left}px`, height: `${innerHeight}px` },
     right: {
       left: `${right}px`,
       top: `${top}px`,
-      width: `${Math.max(0, width - right)}px`,
+      width: `${width - right}px`,
       height: `${innerHeight}px`,
     },
     bottom: {
       left: '0px',
       top: `${bottom}px`,
       width: `${width}px`,
-      height: `${Math.max(0, height - bottom)}px`,
+      height: `${height - bottom}px`,
     },
   }
 })
 const selectionLabel = computed(() => {
-  const rect = selection.value
+  const rect = dragSelection.value
   return rect ? `${rect.width} × ${rect.height}` : ''
 })
 const dimensionsInside = computed(() => (displayRect.value?.y ?? 0) < 27)
@@ -183,6 +184,7 @@ const showStatus = computed(
 
 let mounted = false
 let unlisten: UnlistenFn | undefined
+let unlistenSelection: UnlistenFn | undefined
 let previewRevision = 0
 let readySession = ''
 let dragFrame = 0
@@ -223,13 +225,16 @@ function accept(next: CaptureSnapshot) {
     }
   }
   snapshot.value = next
+  sharedSelection.value = null
+  if (next.state !== 'selecting') {
+    clearDragFrame()
+    drag.value = null
+  }
   if (!activeCapture(next)) {
     media.reset()
     replacePreview()
     previewRevision++
     readySession = ''
-    clearDragFrame()
-    drag.value = null
     selection.value = null
     editedImage.value = null
     localPreview.value = null
@@ -242,6 +247,19 @@ function accept(next: CaptureSnapshot) {
     editedImage.value = next.image
   }
   if (next.state === 'failed') error.value = toolboxError(next.error, '无法完成截图，请重新框选。')
+}
+
+function acceptSelection(next: SelectionPreview) {
+  const current = snapshot.value
+  if (
+    mounted &&
+    !pending.value &&
+    current?.state === 'selecting' &&
+    current.sessionId === next.sessionId &&
+    current.revision === next.revision
+  ) {
+    sharedSelection.value = next.selection
+  }
 }
 
 async function getSnapshot() {
@@ -343,18 +361,52 @@ function screenPoint(event: PointerEvent) {
 }
 
 function beginDrag(event: PointerEvent) {
-  if (!canSelect.value || submitting.value || pending.value || drag.value || event.button !== 0)
+  const current = snapshot.value
+  if (
+    !current ||
+    !canSelect.value ||
+    submitting.value ||
+    pending.value ||
+    drag.value ||
+    sharedSelection.value ||
+    event.button !== 0
+  )
     return
   const start = screenPoint(event)
   if (!start) return
   error.value = ''
   if (mediaError.value) media.reset()
   clearDragFrame()
-  drag.value = { pointerId: event.pointerId, start }
+  const gesture: SelectionDrag = {
+    pointerId: event.pointerId,
+    start,
+    trackAcrossScreens:
+      event.pointerType === 'mouse' && !recordingOnly.value && current.monitors.length > 1,
+  }
+  drag.value = gesture
   selection.value = rectBetween(start, start)
-  const surface = event.currentTarget as HTMLElement
-  surface.setPointerCapture(event.pointerId)
+  if (gesture.trackAcrossScreens) {
+    void trackSelection(gesture, current)
+  } else {
+    const surface = event.currentTarget as HTMLElement
+    surface.setPointerCapture(event.pointerId)
+  }
   event.preventDefault()
+}
+
+async function trackSelection(gesture: SelectionDrag, current: CaptureSnapshot) {
+  try {
+    const rectangle = await toolboxRequest<Rect>('capture_track_selection', {
+      sessionId: current.sessionId,
+      expectedRevision: current.revision,
+      start: gesture.start,
+    })
+    if (mounted && drag.value === gesture) finishDrag(rectangle)
+  } catch (failure) {
+    if (!mounted || drag.value !== gesture) return
+    discardDrag()
+    error.value = toolboxError(failure, '无法使用当前选区，请重新框选。')
+  }
 }
 
 function flushDragFrame() {
@@ -368,7 +420,7 @@ function flushDragFrame() {
 
 function updateDrag(event: PointerEvent) {
   const current = drag.value
-  if (!current || current.pointerId !== event.pointerId) return
+  if (!current || current.trackAcrossScreens || current.pointerId !== event.pointerId) return
   const point = screenPoint(event)
   if (!point) return
   queuedDragPoint = point
@@ -376,7 +428,7 @@ function updateDrag(event: PointerEvent) {
 }
 
 function resizeSelectionStroke(event: WheelEvent) {
-  const rectangle = selection.value
+  const rectangle = dragSelection.value
   if (!drag.value || !rectangle?.width || !rectangle.height) return
   const direction = readWheel(event, 'captureSelectionStroke')
   if (direction) selectionStrokeWidth.value = clamp(selectionStrokeWidth.value + direction, 1, 8)
@@ -387,6 +439,13 @@ function cropFrozen(rectangle: Rect) {
   const display = monitor.value
   if (!source?.naturalWidth || !source.naturalHeight || !display) return null
   const bounds = display.boundsPx
+  if (
+    rectangle.x < bounds.x ||
+    rectangle.y < bounds.y ||
+    rectangle.x + rectangle.width > bounds.x + bounds.width ||
+    rectangle.y + rectangle.height > bounds.y + bounds.height
+  )
+    return null
   const scaleX = source.naturalWidth / bounds.width
   const scaleY = source.naturalHeight / bounds.height
   const x = Math.round((rectangle.x - bounds.x) * scaleX)
@@ -409,25 +468,32 @@ function cropFrozen(rectangle: Rect) {
 
 function endDrag(event: PointerEvent) {
   const current = drag.value
-  if (current?.pointerId !== event.pointerId) return
+  if (!current || current.trackAcrossScreens || current.pointerId !== event.pointerId) return
   clearDragFrame()
   const point = screenPoint(event)
-  if (point) selection.value = rectBetween(current.start, point)
+  finishDrag(point ? rectBetween(current.start, point) : selection.value)
+}
+
+function finishDrag(rectangle: Rect | null) {
   drag.value = null
-  const rectangle = selection.value
+  sharedSelection.value = null
   if (!rectangle?.width || !rectangle.height) {
     selection.value = null
     return
   }
+  selection.value = rectangle
   const local = recordingOnly.value ? null : cropFrozen(rectangle)
   void submitSelection(rectangle, local)
 }
 
 function discardDrag(event?: PointerEvent) {
-  if (!drag.value || (event && drag.value.pointerId !== event.pointerId)) return
+  const current = drag.value
+  if (event && (!current || current.trackAcrossScreens || current.pointerId !== event.pointerId))
+    return
   clearDragFrame()
   drag.value = null
   selection.value = null
+  sharedSelection.value = null
 }
 
 async function submitSelection(rectangle: Rect, localCrop: HTMLCanvasElement | null = null) {
@@ -556,6 +622,12 @@ async function connect() {
       return
     }
     unlisten = detach
+    const detachSelection = await toolboxListen<SelectionPreview>(
+      'toolbox-capture-selection',
+      acceptSelection,
+    )
+    if (mounted) unlistenSelection = detachSelection
+    else detachSelection()
   } catch (failure) {
     reportFailure(failure)
   } finally {
@@ -601,7 +673,7 @@ function handleKey(event: KeyboardEvent) {
     else void media.returnOnEscape()
     return
   }
-  if (snapshot.value?.state === 'editing' && onThisScreen.value) return
+  if (snapshot.value?.state === 'editing' && showEditor.value) return
   event.preventDefault()
   void cancel()
 }
@@ -620,6 +692,7 @@ onUnmounted(() => {
   window.removeEventListener('resize', resize)
   window.removeEventListener('keydown', handleKey)
   unlisten?.()
+  unlistenSelection?.()
 })
 </script>
 
@@ -704,7 +777,7 @@ onUnmounted(() => {
           editedImage &&
           editorAnchor &&
           workArea &&
-          onThisScreen
+          showEditor
         "
         :image="editedImage"
         :anchor="editorAnchor"

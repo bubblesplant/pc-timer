@@ -13,6 +13,7 @@ fn main() {
         "capture_get",
         "capture_overlay_get",
         "capture_selection_ready",
+        "capture_track_selection",
         "capture_read",
         "capture_update",
         "capture_commit",
