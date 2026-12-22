@@ -45,8 +45,10 @@ export interface CaptureSnapshot {
   purpose: CapturePurpose
   topologyEpoch: number
   monitors: MonitorSnapshot[]
+  snapWindows: Rect[]
   selection: Rect | null
   editorMonitorId: string | null
+  editorBoundsPx: Rect | null
   image: ImageRef | null
   error: CommandError | null
 }

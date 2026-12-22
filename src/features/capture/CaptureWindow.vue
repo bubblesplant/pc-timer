@@ -2,6 +2,7 @@
 import type { UnlistenFn } from '@tauri-apps/api/event'
 import type { Capabilities, CaptureSnapshot, ImageRef, Point, Rect } from '../toolbox/toolboxApi'
 import type { ScrollAxis } from './captureMedia'
+import type { DragSample } from './selectionSnap'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
   computed,
@@ -23,6 +24,7 @@ import {
 import CaptureMediaControls from './CaptureMediaControls.vue'
 import { clamp, clientToScreen, fitCaptureImage, rectBetween, screenToClient } from './geometry'
 import ImageEditor from './ImageEditor.vue'
+import { snapCaptureDrag, windowAt } from './selectionSnap'
 import { useWheelSteps } from './useAnnotationSizing'
 import { useCaptureMedia } from './useCaptureMedia'
 import type { LocalImagePreview } from './previewElement'
@@ -31,13 +33,15 @@ import { decodePngPreview, usePngPreview } from './usePngPreview'
 interface SelectionDrag {
   pointerId: number
   start: Point
-  trackAcrossScreens: boolean
+  native: boolean
+  snap: boolean
+  dragged: boolean
 }
 
 interface SelectionPreview {
   sessionId: string
   revision: number
-  selection: Rect | null
+  drag: DragSample | null
 }
 
 const monitorMatch = /^capture-(\d+)$/.exec(getCurrentWindow().label)
@@ -48,7 +52,9 @@ const capabilities = shallowRef<Capabilities | null>(null)
 const capabilityError = ref('')
 const connectionError = ref('')
 const selection = shallowRef<Rect | null>(null)
-const sharedSelection = shallowRef<Rect | null>(null)
+const localDrag = shallowRef<DragSample | null>(null)
+const sharedDrag = shallowRef<DragSample | null>(null)
+const hoveredWindow = shallowRef<Rect | null>(null)
 const selectionStrokeWidth = ref(2)
 const readWheel = useWheelSteps()
 const editedImage = shallowRef<ImageRef | null>(null)
@@ -94,27 +100,66 @@ const previewTarget = computed(() => {
 const recordingOnly = computed(() => snapshot.value?.purpose === 'recording')
 const collageCapture = computed(() => snapshot.value?.purpose === 'collage')
 const canSelect = computed(() => snapshot.value?.state === 'selecting' && Boolean(monitor.value))
-const dragSelection = computed(() => sharedSelection.value ?? selection.value)
+const showEditor = computed(() => snapshot.value?.editorMonitorId === monitorId)
+const passiveEditor = computed(() => snapshot.value?.state === 'editing' && !showEditor.value)
+const hostBounds = computed(() => {
+  const current = snapshot.value
+  if (current?.state === 'editing' && showEditor.value && current.editorBoundsPx)
+    return current.editorBoundsPx
+  return monitor.value?.boundsPx
+})
+
+function project(rect: Rect | null | undefined) {
+  return rect && hostBounds.value ? screenToClient(rect, hostBounds.value, viewport.value) : null
+}
+
+function rectangleStyle(rect: Rect) {
+  return {
+    left: `${rect.x}px`,
+    top: `${rect.y}px`,
+    width: `${rect.width}px`,
+    height: `${rect.height}px`,
+  }
+}
+
+function dragPreview(sample: DragSample, snap: boolean) {
+  const current = snapshot.value
+  return snap && current
+    ? snapCaptureDrag(sample, current.snapWindows, current.monitors)
+    : { rect: rectBetween(sample.start, sample.point), guides: [] }
+}
+
+const activePreview = computed(() => {
+  if (sharedDrag.value) return dragPreview(sharedDrag.value, true)
+  if (localDrag.value) return dragPreview(localDrag.value, drag.value?.snap === true)
+  return null
+})
+const dragSelection = computed(
+  () => selection.value ?? activePreview.value?.rect ?? hoveredWindow.value,
+)
 const displayRect = computed(() => {
   const chosen =
     snapshot.value?.state === 'editing' ? snapshot.value.selection : dragSelection.value
-  return chosen && monitor.value
-    ? screenToClient(chosen, monitor.value.boundsPx, viewport.value)
-    : null
+  return project(chosen)
 })
-const showEditor = computed(() => snapshot.value?.editorMonitorId === monitorId)
-const workArea = computed(() =>
-  monitor.value
-    ? screenToClient(monitor.value.workAreaPx, monitor.value.boundsPx, viewport.value)
-    : null,
-)
+const workArea = computed(() => project(monitor.value?.workAreaPx))
+const frozenStyle = computed(() => {
+  const bounds = project(monitor.value?.boundsPx)
+  return bounds ? rectangleStyle(bounds) : undefined
+})
+const preserveAnchor = computed(() => {
+  const chosen = snapshot.value?.selection
+  const image = editedImage.value
+  return Boolean(
+    chosen && image && image.widthPx === chosen.width && image.heightPx === chosen.height,
+  )
+})
 const editorAnchor = computed(() => {
   const anchor = displayRect.value
   const chosen = snapshot.value?.selection
   const image = editedImage.value
   const space = workArea.value
-  if (!anchor || !chosen || !image || !space) return anchor
-  if (image.widthPx === chosen.width && image.heightPx === chosen.height) return anchor
+  if (!anchor || !chosen || !image || !space || preserveAnchor.value) return anchor
   return fitCaptureImage(
     { width: image.widthPx, height: image.heightPx },
     anchor,
@@ -124,16 +169,11 @@ const editorAnchor = computed(() => {
 })
 const selectionStyle = computed(() => {
   const rect = displayRect.value
-  if (!rect) return undefined
-  return {
-    left: `${rect.x}px`,
-    top: `${rect.y}px`,
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-  }
+  return rect ? rectangleStyle(rect) : undefined
 })
 const maskPanels = computed(() => {
-  const rect = displayRect.value
+  // The editor shades the area inside its native window. The other overlays cover the rest.
+  const rect = passiveEditor.value ? project(snapshot.value?.editorBoundsPx) : displayRect.value
   if (!rect) return null
   const width = viewport.value.width
   const height = viewport.value.height
@@ -161,7 +201,27 @@ const maskPanels = computed(() => {
 })
 const selectionLabel = computed(() => {
   const rect = dragSelection.value
-  return rect ? `${rect.width} × ${rect.height}` : ''
+  if (!rect?.width || !rect.height) return ''
+  const size = `${rect.width} × ${rect.height}`
+  return hoveredWindow.value && !activePreview.value && !selection.value
+    ? `单击截取窗口 · ${size}`
+    : size
+})
+const guides = computed(() => {
+  const indicators: { vertical: boolean; style: ReturnType<typeof rectangleStyle> }[] = []
+  for (const guide of activePreview.value?.guides ?? []) {
+    const line = project(guide)
+    if (!line) continue
+    const vertical = line.width === 0
+    const position = vertical ? line.x : line.y
+    const limit = vertical ? viewport.value.width : viewport.value.height
+    if (position < 0 || position > limit) continue
+
+    const inset = Math.min(position, Math.max(0, limit - 1))
+    const rect = vertical ? { ...line, x: inset, width: 1 } : { ...line, y: inset, height: 1 }
+    indicators.push({ vertical, style: rectangleStyle(rect) })
+  }
+  return indicators
 })
 const dimensionsInside = computed(() => (displayRect.value?.y ?? 0) < 27)
 const status = computed(() => {
@@ -188,14 +248,14 @@ let unlistenSelection: UnlistenFn | undefined
 let previewRevision = 0
 let readySession = ''
 let dragFrame = 0
-let queuedDragPoint: Point | null = null
+let queuedDrag: DragSample | null = null
 
 function clearDragFrame() {
   if (dragFrame) {
     window.cancelAnimationFrame(dragFrame)
     dragFrame = 0
   }
-  queuedDragPoint = null
+  queuedDrag = null
 }
 
 function resetSession() {
@@ -205,6 +265,9 @@ function resetSession() {
   readySession = ''
   clearDragFrame()
   selection.value = null
+  localDrag.value = null
+  sharedDrag.value = null
+  hoveredWindow.value = null
   editedImage.value = null
   localPreview.value = null
   drag.value = null
@@ -225,10 +288,12 @@ function accept(next: CaptureSnapshot) {
     }
   }
   snapshot.value = next
-  sharedSelection.value = null
+  sharedDrag.value = null
+  hoveredWindow.value = null
   if (next.state !== 'selecting') {
     clearDragFrame()
     drag.value = null
+    localDrag.value = null
   }
   if (!activeCapture(next)) {
     media.reset()
@@ -258,7 +323,8 @@ function acceptSelection(next: SelectionPreview) {
     current.sessionId === next.sessionId &&
     current.revision === next.revision
   ) {
-    sharedSelection.value = next.selection
+    sharedDrag.value = next.drag
+    if (drag.value?.native && next.drag) localDrag.value = next.drag
   }
 }
 
@@ -360,6 +426,22 @@ function screenPoint(event: PointerEvent) {
   )
 }
 
+function updateHover(event: PointerEvent) {
+  if (
+    event.pointerType !== 'mouse' ||
+    event.buttons ||
+    !canSelect.value ||
+    recordingOnly.value ||
+    submitting.value ||
+    pending.value ||
+    sharedDrag.value
+  )
+    return
+  const point = screenPoint(event)
+  const current = snapshot.value
+  hoveredWindow.value = point && current ? (windowAt(point, current.snapWindows) ?? null) : null
+}
+
 function beginDrag(event: PointerEvent) {
   const current = snapshot.value
   if (
@@ -368,7 +450,7 @@ function beginDrag(event: PointerEvent) {
     submitting.value ||
     pending.value ||
     drag.value ||
-    sharedSelection.value ||
+    sharedDrag.value ||
     event.button !== 0
   )
     return
@@ -377,15 +459,19 @@ function beginDrag(event: PointerEvent) {
   error.value = ''
   if (mediaError.value) media.reset()
   clearDragFrame()
+  hoveredWindow.value = null
+  const snap = event.pointerType === 'mouse' && !recordingOnly.value
   const gesture: SelectionDrag = {
     pointerId: event.pointerId,
     start,
-    trackAcrossScreens:
-      event.pointerType === 'mouse' && !recordingOnly.value && current.monitors.length > 1,
+    native: snap && current.monitors.length > 1,
+    snap,
+    dragged: false,
   }
   drag.value = gesture
-  selection.value = rectBetween(start, start)
-  if (gesture.trackAcrossScreens) {
+  selection.value = null
+  localDrag.value = { start, point: start, dragged: false }
+  if (gesture.native) {
     void trackSelection(gesture, current)
   } else {
     const surface = event.currentTarget as HTMLElement
@@ -396,12 +482,12 @@ function beginDrag(event: PointerEvent) {
 
 async function trackSelection(gesture: SelectionDrag, current: CaptureSnapshot) {
   try {
-    const rectangle = await toolboxRequest<Rect>('capture_track_selection', {
+    const sample = await toolboxRequest<DragSample>('capture_track_selection', {
       sessionId: current.sessionId,
       expectedRevision: current.revision,
       start: gesture.start,
     })
-    if (mounted && drag.value === gesture) finishDrag(rectangle)
+    if (mounted && drag.value === gesture) finishDrag(dragPreview(sample, gesture.snap).rect)
   } catch (failure) {
     if (!mounted || drag.value !== gesture) return
     discardDrag()
@@ -411,19 +497,27 @@ async function trackSelection(gesture: SelectionDrag, current: CaptureSnapshot) 
 
 function flushDragFrame() {
   dragFrame = 0
-  const current = drag.value
-  const point = queuedDragPoint
-  queuedDragPoint = null
-  if (!current || !point) return
-  selection.value = rectBetween(current.start, point)
+  if (drag.value && queuedDrag) localDrag.value = queuedDrag
+  queuedDrag = null
+}
+
+function sampleDrag(gesture: SelectionDrag, point: Point): DragSample {
+  const { start } = gesture
+  const scale = monitor.value?.scaleFactor ?? 1
+  gesture.dragged ||= Math.hypot(point.x - start.x, point.y - start.y) >= 3 * scale
+  return { start, point, dragged: gesture.dragged }
 }
 
 function updateDrag(event: PointerEvent) {
   const current = drag.value
-  if (!current || current.trackAcrossScreens || current.pointerId !== event.pointerId) return
+  if (!current) {
+    updateHover(event)
+    return
+  }
+  if (current.native || current.pointerId !== event.pointerId) return
   const point = screenPoint(event)
   if (!point) return
-  queuedDragPoint = point
+  queuedDrag = sampleDrag(current, point)
   if (!dragFrame) dragFrame = window.requestAnimationFrame(flushDragFrame)
 }
 
@@ -468,19 +562,15 @@ function cropFrozen(rectangle: Rect) {
 
 function endDrag(event: PointerEvent) {
   const current = drag.value
-  if (!current || current.trackAcrossScreens || current.pointerId !== event.pointerId) return
-  clearDragFrame()
+  if (!current || current.native || current.pointerId !== event.pointerId) return
   const point = screenPoint(event)
-  finishDrag(point ? rectBetween(current.start, point) : selection.value)
+  const sample = point ? sampleDrag(current, point) : (queuedDrag ?? localDrag.value)
+  finishDrag(sample && dragPreview(sample, current.snap).rect)
 }
 
 function finishDrag(rectangle: Rect | null) {
-  drag.value = null
-  sharedSelection.value = null
-  if (!rectangle?.width || !rectangle.height) {
-    selection.value = null
-    return
-  }
+  discardDrag()
+  if (!rectangle?.width || !rectangle.height) return
   selection.value = rectangle
   const local = recordingOnly.value ? null : cropFrozen(rectangle)
   void submitSelection(rectangle, local)
@@ -488,12 +578,13 @@ function finishDrag(rectangle: Rect | null) {
 
 function discardDrag(event?: PointerEvent) {
   const current = drag.value
-  if (event && (!current || current.trackAcrossScreens || current.pointerId !== event.pointerId))
-    return
+  if (event && (!current || current.native || current.pointerId !== event.pointerId)) return
   clearDragFrame()
   drag.value = null
   selection.value = null
-  sharedSelection.value = null
+  localDrag.value = null
+  sharedDrag.value = null
+  hoveredWindow.value = null
 }
 
 async function submitSelection(rectangle: Rect, localCrop: HTMLCanvasElement | null = null) {
@@ -732,12 +823,16 @@ onUnmounted(() => {
         ref="frozen"
         class="capture-frozen"
         :src="preview"
+        :style="frozenStyle"
         alt=""
         draggable="false"
       />
       <div
-        v-if="preview && canSelect"
+        v-if="(preview && canSelect) || passiveEditor"
         class="capture-selection"
+        :class="{ 'is-passive': passiveEditor }"
+        @pointerenter="updateHover"
+        @pointerleave="hoveredWindow = null"
         @pointerdown="beginDrag"
         @pointermove="updateDrag"
         @pointerup="endDrag"
@@ -750,23 +845,36 @@ onUnmounted(() => {
           <div class="selection-mask" :style="maskPanels.left" />
           <div class="selection-mask" :style="maskPanels.right" />
           <div class="selection-mask" :style="maskPanels.bottom" />
-          <div class="selection-box" :style="selectionStyle">
-            <span class="selection-dimensions" :class="{ 'inside-box': dimensionsInside }">
+          <div v-if="canSelect" class="selection-box" :style="selectionStyle">
+            <span
+              v-if="selectionLabel"
+              class="selection-dimensions"
+              :class="{ 'inside-box': dimensionsInside }"
+            >
               {{ selectionLabel }}
             </span>
           </div>
+          <div
+            v-for="guide in guides"
+            :key="guide.vertical ? 'vertical' : 'horizontal'"
+            class="selection-guide"
+            :class="{ 'is-vertical': guide.vertical }"
+            :style="guide.style"
+          />
         </template>
         <template v-else>
           <div class="capture-dim" />
-          <span v-if="recordingOnly" class="capture-instructions">
-            拖动框选录屏区域，松手后点击「开始录制」 · Esc 取消
-          </span>
-          <span v-else-if="collageCapture" class="capture-instructions">
-            拖动框选图片区域，松手后点击「加入拼图」 · Esc 取消
-          </span>
-          <span v-else class="capture-instructions">
-            拖动框选 · 按住左键滚轮调边框粗细 · 松手后编辑 · Esc 取消
-          </span>
+          <template v-if="canSelect">
+            <span v-if="recordingOnly" class="capture-instructions">
+              拖动框选录屏区域，松手后点击「开始录制」 · Esc 取消
+            </span>
+            <span v-else-if="collageCapture" class="capture-instructions">
+              单击截取窗口或拖动框选 · 松手后可加入拼图 · Esc 取消
+            </span>
+            <span v-else class="capture-instructions">
+              单击截取窗口 · 拖动框选 · 按住左键滚轮调边框粗细 · Esc 取消
+            </span>
+          </template>
         </template>
       </div>
 
@@ -782,6 +890,7 @@ onUnmounted(() => {
         :image="editedImage"
         :anchor="editorAnchor"
         :work-area="workArea"
+        :preserve-anchor="preserveAnchor"
         :languages="capabilities?.ocrLanguages"
         :ocr-unavailable="capabilities?.disabledReasons.ocr"
         :longshot-unavailable="longshotUnavailable"
@@ -855,6 +964,10 @@ onUnmounted(() => {
   touch-action: none;
 }
 
+.capture-selection.is-passive {
+  pointer-events: none;
+}
+
 .capture-dim {
   position: absolute;
   inset: 0;
@@ -866,6 +979,21 @@ onUnmounted(() => {
   position: absolute;
   background: #19142d8a;
   pointer-events: none;
+}
+
+.is-passive .capture-dim {
+  background: #19142d8a;
+}
+
+.selection-guide {
+  position: absolute;
+  border-top: 1px dashed var(--selection);
+  pointer-events: none;
+}
+
+.selection-guide.is-vertical {
+  border-top: 0;
+  border-left: 1px dashed var(--selection);
 }
 
 .selection-box {

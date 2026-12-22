@@ -63,6 +63,7 @@ const props = withDefaults(
     image: ImageRef
     anchor?: Rect
     workArea?: Rect
+    preserveAnchor?: boolean
     languages?: string[]
     ocrUnavailable?: string
     pngSupported?: boolean
@@ -73,7 +74,7 @@ const props = withDefaults(
     longshotUnavailable?: string
     localPreview?: LocalImagePreview | null
   }>(),
-  { languages: () => [], pngSupported: true },
+  { languages: () => [], pngSupported: true, preserveAnchor: false },
 )
 
 const emit = defineEmits<{
@@ -146,6 +147,7 @@ const viewport = useImageViewport({
   image: () => props.image,
   anchor: () => props.anchor,
   workArea: () => props.workArea,
+  preserveAnchor: () => props.preserveAnchor,
   toolbarSize: () => toolbarSize.value,
 })
 const { imageRect, apertureStyle, surfaceStyle, adjusted, panning, restingToolbar } = viewport
@@ -161,6 +163,19 @@ const toolbarPosition = computed(() => {
 })
 const toolbarDragging = toolbarDrag.dragging
 const ocrOpen = ref(false)
+const ocrPosition = computed(() => {
+  const area = props.workArea
+  if (!props.preserveAnchor || !area) return undefined
+  const margin = 12
+  const width = Math.max(1, Math.min(360, area.width - margin * 2))
+  return {
+    left: `${area.x + area.width - margin - width}px`,
+    top: `${area.y + margin}px`,
+    right: 'auto',
+    width: `${width}px`,
+    maxHeight: `${Math.max(1, area.height - margin * 2)}px`,
+  }
+})
 const ocrResult = shallowRef<OcrResult | null>(null)
 const ocrError = ref('')
 const highlights = shallowRef<OcrWord[]>([])
@@ -1256,6 +1271,7 @@ onUnmounted(() => {
     <OcrPanel
       v-if="ocrOpen"
       class="editor-ocr"
+      :style="ocrPosition"
       :result="ocrResult"
       :languages="languages"
       :busy="busy"

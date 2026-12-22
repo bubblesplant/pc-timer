@@ -1,6 +1,9 @@
 mod cursor;
 #[cfg(test)]
 mod overlay_tests;
+mod snap;
+
+pub(super) use snap::snap_windows;
 
 use std::{
     collections::HashSet,
@@ -91,6 +94,24 @@ impl Rect {
         Some(Self {
             x: left,
             y: top,
+            width: width as u32,
+            height: height as u32,
+        })
+    }
+
+    pub(super) fn enclosing(self, other: Self) -> Result<Self, CommandError> {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        let width = self.right().max(other.right()) - i64::from(x);
+        let height = self.bottom().max(other.bottom()) - i64::from(y);
+        if width > i64::from(i32::MAX) || height > i64::from(i32::MAX) {
+            return Err(CommandError::limit(
+                "选区和显示器的组合超出编辑窗口尺寸限制。",
+            ));
+        }
+        Ok(Self {
+            x,
+            y,
             width: width as u32,
             height: height as u32,
         })
@@ -575,6 +596,26 @@ pub(super) fn position_selection(window: &WebviewWindow, bounds: Rect) -> Result
         })
         .map_err(|_| failed())?;
     if webview.size().map_err(|_| failed())? != size {
+        return Err(failed());
+    }
+    Ok(())
+}
+
+pub(super) fn raise_overlay(window: &WebviewWindow) -> Result<(), CommandError> {
+    let failed = || CommandError::io("无法将截图编辑窗口置于选区上方。");
+    let handle = window.hwnd().map_err(|_| failed())?.0;
+    if unsafe {
+        SetWindowPos(
+            handle,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+        )
+    } == 0
+    {
         return Err(failed());
     }
     Ok(())

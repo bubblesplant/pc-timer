@@ -15,6 +15,7 @@ interface ViewportOptions {
   image: () => ImageRef
   anchor: () => Rect | undefined
   workArea: () => Rect | undefined
+  preserveAnchor?: () => boolean
   toolbarSize: () => Size
 }
 
@@ -52,7 +53,8 @@ export function useImageViewport(options: ViewportOptions) {
   const layout = computed(() => {
     const anchor = options.anchor()
     const workArea = options.workArea()
-    if (anchor && workArea) return fitEditorLayout(anchor, workArea, options.toolbarSize())
+    if (anchor && workArea)
+      return fitEditorLayout(anchor, workArea, options.toolbarSize(), options.preserveAnchor?.())
   })
   const restingToolbar = computed(() => layout.value?.toolbar)
   const initial = computed(() => {
@@ -75,7 +77,10 @@ export function useImageViewport(options: ViewportOptions) {
       height,
     }
   })
-  const viewport = computed(() => options.workArea() ?? inlineBounds.value)
+  const viewport = computed(() => {
+    if (options.preserveAnchor?.()) return { x: 0, y: 0, ...stageSize.value }
+    return options.workArea() ?? inlineBounds.value
+  })
   const imageRect = computed(() =>
     frame.value ? panImageViewport(frame.value, viewport.value, noMovement) : initial.value,
   )

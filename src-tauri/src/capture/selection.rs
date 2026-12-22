@@ -10,13 +10,14 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{CaptureManager, CapturePurpose, Phase, Rect, edit_active, registry};
+use super::{CaptureManager, CapturePurpose, Phase, edit_active, registry};
 use crate::toolbox_error::CommandError;
 
 const SELECTION_CHANGED: &str = "toolbox-capture-selection";
 const POINTER_INTERVAL: Duration = Duration::from_millis(16);
+const DRAG_THRESHOLD_CSS: f64 = 3.0;
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Point {
     x: i32,
@@ -31,17 +32,25 @@ pub(crate) struct TrackSelectionRequest {
     start: Point,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct DragSample {
+    start: Point,
+    point: Point,
+    dragged: bool,
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SelectionEvent<'a> {
     session_id: &'a str,
     revision: u64,
-    selection: Option<Rect>,
+    drag: Option<DragSample>,
 }
 
 struct SelectionTracker<'a> {
     app: &'a AppHandle,
     request: &'a TrackSelectionRequest,
+    drag_threshold: f64,
 }
 
 impl<'a> SelectionTracker<'a> {
@@ -53,7 +62,9 @@ impl<'a> SelectionTracker<'a> {
         let manager = app.state::<CaptureManager>();
         let mut registered = registry(&manager)?;
         let active = edit_active(&mut registered, &request.session_id)?;
-        let bounds = active.overlay_monitor(label)?.bounds_px;
+        let monitor = active.overlay_monitor(label)?;
+        let bounds = monitor.bounds_px;
+        let drag_threshold = monitor.scale_factor * DRAG_THRESHOLD_CSS;
         active.expect(Phase::Selecting, request.expected_revision)?;
         if active.snapshot.purpose == CapturePurpose::Recording
             || active.snapshot.monitors.len() < 2
@@ -72,21 +83,25 @@ impl<'a> SelectionTracker<'a> {
             return Err(CommandError::busy("正在拖动选区，请先松开鼠标。"));
         }
         active.tracking_selection = true;
-        Ok(Self { app, request })
+        Ok(Self {
+            app,
+            request,
+            drag_threshold,
+        })
     }
 
-    fn publish(&self, labels: &[String], selection: Option<Rect>) {
+    fn publish(&self, labels: &[String], drag: Option<DragSample>) {
         let event = SelectionEvent {
             session_id: &self.request.session_id,
             revision: self.request.expected_revision,
-            selection,
+            drag,
         };
         for label in labels {
             let _ = self.app.emit_to(label.as_str(), SELECTION_CHANGED, &event);
         }
     }
 
-    fn update(&self, changed: Option<Rect>) -> Result<(), CommandError> {
+    fn update(&self, changed: Option<DragSample>) -> Result<(), CommandError> {
         let labels = {
             let manager = self.app.state::<CaptureManager>();
             let mut registered = registry(&manager)?;
@@ -129,13 +144,15 @@ impl Drop for SelectionTracker<'_> {
 pub(crate) async fn capture_track_selection(
     window: WebviewWindow,
     request: TrackSelectionRequest,
-) -> Result<Rect, CommandError> {
+) -> Result<DragSample, CommandError> {
     let tracker = SelectionTracker::start(window.app_handle(), window.label(), &request)?;
     let button = if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } == 0 {
         VK_LBUTTON
     } else {
         VK_RBUTTON
     };
+    let start = request.start;
+    let mut dragged = false;
     let mut previous = None;
     loop {
         let pressed = unsafe { GetAsyncKeyState(i32::from(button)) } < 0;
@@ -143,17 +160,23 @@ pub(crate) async fn capture_track_selection(
         if unsafe { GetPhysicalCursorPos(&mut cursor) } == 0 {
             return Err(CommandError::io("无法读取鼠标位置，请重新框选。"));
         }
-        let selection = Rect {
-            x: request.start.x.min(cursor.x),
-            y: request.start.y.min(cursor.y),
-            width: request.start.x.abs_diff(cursor.x),
-            height: request.start.y.abs_diff(cursor.y),
+        let point = Point {
+            x: cursor.x,
+            y: cursor.y,
         };
-        tracker.update((previous != Some(selection)).then_some(selection))?;
+        let dx = f64::from(start.x.abs_diff(point.x));
+        let dy = f64::from(start.y.abs_diff(point.y));
+        dragged |= dx.hypot(dy) >= tracker.drag_threshold;
+        let drag = DragSample {
+            start,
+            point,
+            dragged,
+        };
+        tracker.update((previous != Some(drag)).then_some(drag))?;
         if !pressed {
-            return Ok(selection);
+            return Ok(drag);
         }
-        previous = Some(selection);
+        previous = Some(drag);
         tokio::time::sleep(POINTER_INTERVAL).await;
     }
 }

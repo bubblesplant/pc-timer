@@ -48,10 +48,11 @@ export function fitEditorLayout(
   anchor: Rect,
   workArea: Rect,
   toolbarSize: Size,
+  preserveAnchor = false,
 ): { image: Rect; toolbar: Point } {
   const original = safeRect(anchor)
   const area = inset(safeRect(workArea))
-  const image = fitImage(original, area)
+  const image = preserveAnchor ? original : fitImage(original, area)
   const width = clamp(safeNumber(toolbarSize.width), 0, area.width)
   const height = clamp(safeNumber(toolbarSize.height), 0, area.height)
   const maxX = area.x + area.width - width
@@ -60,18 +61,20 @@ export function fitEditorLayout(
   const centeredX = alignX(image)
   const below = image.y + image.height + gap
   if (!width || !height) return { image, toolbar: { x: centeredX, y: clamp(below, area.y, maxY) } }
-  if (below <= maxY) return { image, toolbar: { x: centeredX, y: below } }
+  if (below <= maxY) return { image, toolbar: { x: centeredX, y: Math.max(area.y, below) } }
 
   const above = image.y - height - gap
-  if (above >= area.y) return { image, toolbar: { x: centeredX, y: above } }
+  if (above >= area.y) return { image, toolbar: { x: centeredX, y: Math.min(maxY, above) } }
 
   const centeredY = clamp(image.y + (image.height - height) / 2, area.y, maxY)
   const right = image.x + image.width + gap
-  if (right <= maxX) return { image, toolbar: { x: right, y: centeredY } }
+  if (right <= maxX) return { image, toolbar: { x: Math.max(area.x, right), y: centeredY } }
 
   const left = image.x - width - gap
-  if (left >= area.x) return { image, toolbar: { x: left, y: centeredY } }
+  if (left >= area.x) return { image, toolbar: { x: Math.min(maxX, left), y: centeredY } }
 
-  const dockedImage = fitImage(original, { ...area, height: Math.max(0, maxY - area.y - gap) })
+  const dockedImage = preserveAnchor
+    ? image
+    : fitImage(original, { ...area, height: Math.max(0, maxY - area.y - gap) })
   return { image: dockedImage, toolbar: { x: alignX(dockedImage), y: maxY } }
 }

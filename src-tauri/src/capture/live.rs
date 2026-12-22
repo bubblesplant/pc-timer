@@ -36,6 +36,8 @@ struct Target {
     owner: String,
     selection: Rect,
     displays: Vec<Display>,
+    restore_bounds: Rect,
+    restore_focus_index: usize,
     exclusion: bool,
     id: String,
     cancelled: AtomicBool,
@@ -298,13 +300,15 @@ fn restore_overlays(
     if excluded {
         desktop::exclude_control(owner.handle, false)?;
     }
-    desktop::position_overlay(&owner.window, target.displays[target.owner_index].bounds)?;
+    desktop::position_selection(&owner.window, target.restore_bounds)?;
     for (index, overlay) in windows.iter().enumerate() {
-        if index != target.owner_index {
+        if index != target.restore_focus_index {
             desktop::present_overlay(&overlay.window, false)?;
         }
     }
-    desktop::present_overlay(&owner.window, true)
+    let focused = &windows[target.restore_focus_index].window;
+    desktop::raise_overlay(focused)?;
+    desktop::present_overlay(focused, true)
 }
 
 pub(super) async fn enter_recording(
@@ -386,12 +390,23 @@ async fn enter_mode(
             LiveMode::Longshot => position_longshot_control(preferred, others, frame_bounds),
         };
         let exclusion = bounds.intersection(selection).is_some();
+        let editor_index = active.editor_index();
+        let restore_bounds = if editor_index == Some(owner_index) {
+            active
+                .snapshot
+                .editor_bounds_px
+                .unwrap_or(displays[owner_index].bounds)
+        } else {
+            displays[owner_index].bounds
+        };
         let target = Target {
             serial: active.serial,
             owner_index,
             owner: label,
             selection,
             displays,
+            restore_bounds,
+            restore_focus_index: editor_index.unwrap_or(owner_index),
             exclusion,
             id: format!("{}-{expected_revision}", active.snapshot.session_id),
             cancelled: AtomicBool::new(false),
@@ -411,7 +426,7 @@ async fn enter_mode(
                 desktop::exclude_control(owner.handle, true)?;
                 excluded = true;
             }
-            desktop::position_overlay(&owner.window, bounds)?;
+            desktop::position_selection(&owner.window, bounds)?;
             desktop::present_control(owner.handle)?;
             match mode {
                 LiveMode::Recording => frame::SelectionFrame::show_recording(

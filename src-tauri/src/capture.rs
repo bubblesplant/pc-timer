@@ -89,8 +89,10 @@ pub(crate) struct CaptureSnapshot {
     purpose: CapturePurpose,
     topology_epoch: u64,
     monitors: Vec<MonitorSnapshot>,
+    snap_windows: Vec<Rect>,
     selection: Option<Rect>,
     editor_monitor_id: Option<String>,
+    editor_bounds_px: Option<Rect>,
     image: Option<ImageRef>,
     error: Option<CommandError>,
 }
@@ -129,8 +131,10 @@ impl CaptureSession {
                 purpose,
                 topology_epoch: serial,
                 monitors: Vec::new(),
+                snap_windows: Vec::new(),
                 selection: None,
                 editor_monitor_id: None,
+                editor_bounds_px: None,
                 image: None,
                 error: None,
             },
@@ -174,6 +178,29 @@ impl CaptureSession {
             .position(|overlay| overlay == label)
             .and_then(|index| self.snapshot.monitors.get(index))
             .ok_or_else(|| CommandError::denied("此窗口不属于当前截图会话。"))
+    }
+
+    fn editor_index(&self) -> Option<usize> {
+        let monitor_id = self.snapshot.editor_monitor_id.as_deref()?;
+        self.snapshot
+            .monitors
+            .iter()
+            .position(|monitor| monitor.monitor_id == monitor_id)
+    }
+
+    fn editor_above(&self, label: &str) -> Option<&str> {
+        if self.snapshot.state != Phase::Editing || self.live.is_some() {
+            return None;
+        }
+        let owner = self.overlay_labels.get(self.editor_index()?)?;
+        if owner == label {
+            return None;
+        }
+        let monitor = self.overlay_monitor(label).ok()?;
+        self.snapshot
+            .editor_bounds_px?
+            .intersection(monitor.bounds_px)?;
+        Some(owner)
     }
 
     fn authorize(&self, label: &str, workspace_allowed: bool) -> Result<(), CommandError> {
@@ -513,10 +540,11 @@ async fn prepare(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
     let displays = desktop::displays()?;
     start_watcher(app, serial, displays.clone())?;
     with_main(app, move |app| hide_own_windows(app, serial)).await?;
-    let frozen = async_runtime::spawn_blocking(move || {
+    let (frozen, snap_windows) = async_runtime::spawn_blocking(move || {
         let frames = desktop::freeze(&displays)?;
+        let snap_windows = desktop::snap_windows(&displays);
         verify_display(&displays)?;
-        Ok::<_, CommandError>(Arc::new(FrozenDesktop { displays, frames }))
+        Ok::<_, CommandError>((Arc::new(FrozenDesktop { displays, frames }), snap_windows))
     })
     .await
     .map_err(|_| CommandError::io("冻结桌面任务异常退出。"))??;
@@ -533,6 +561,7 @@ async fn prepare(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
             .enumerate()
             .map(|(index, display)| MonitorSnapshot::new(index, display))
             .collect();
+        active.snapshot.snap_windows = snap_windows;
         active.frozen = Some(frozen.clone());
         active.snapshot.revision += 1;
         active.overlay_labels.clone()
@@ -753,7 +782,7 @@ pub(crate) async fn capture_selection_ready(
     let label = window.label().to_owned();
     with_main(window.app_handle(), move |app| {
         let manager = app.state::<CaptureManager>();
-        let (focus, newly_revealed) = {
+        let (focus, newly_revealed, editor) = {
             let mut registered = registry(&manager)?;
             let active = edit_active(&mut registered, &request.session_id)?;
             let (index, newly_revealed) =
@@ -761,16 +790,38 @@ pub(crate) async fn capture_selection_ready(
             (
                 active.snapshot.state == Phase::Selecting && index == active.focus_index,
                 newly_revealed,
+                active.editor_above(&label).map(str::to_owned),
             )
         };
         let window = app.get_webview_window(&label).ok_or_else(no_session)?;
         if newly_revealed {
             desktop::present_overlay(&window, focus)?;
+            if let Some(editor) = editor.and_then(|label| app.get_webview_window(&label)) {
+                desktop::raise_overlay(&editor)?;
+            }
         }
         desktop::repaint_selection(&window);
         Ok(())
     })
     .await
+}
+
+pub(crate) fn overlay_focused(app: &AppHandle, label: &str) {
+    let manager = app.state::<CaptureManager>();
+    let editor = {
+        // Window operations can report focus changes while holding the session lock.
+        let Ok(registered) = manager.registry.try_lock() else {
+            return;
+        };
+        registered
+            .active
+            .as_ref()
+            .and_then(|active| active.editor_above(label))
+            .map(str::to_owned)
+    };
+    if let Some(editor) = editor.and_then(|label| app.get_webview_window(&label)) {
+        let _ = desktop::raise_overlay(&editor);
+    }
 }
 
 #[derive(Deserialize)]
@@ -889,11 +940,13 @@ pub(crate) async fn capture_commit(
     window: WebviewWindow,
     request: CommitRequest,
 ) -> Result<CaptureSnapshot, CommandError> {
-    let (serial, frozen, selection, editor_monitor_id) = {
+    let (serial, frozen, selection, editor_monitor_id, monitor_bounds, editor_bounds) = {
         let manager = window.state::<CaptureManager>();
         let mut registered = registry(&manager)?;
         let active = edit_active(&mut registered, &request.session_id)?;
-        let editor_monitor_id = active.overlay_monitor(window.label())?.monitor_id.clone();
+        let monitor = active.overlay_monitor(window.label())?;
+        let editor_monitor_id = monitor.monitor_id.clone();
+        let monitor_bounds = monitor.bounds_px;
         if active.snapshot.topology_epoch != request.topology_epoch {
             return Err(display_changed());
         }
@@ -903,10 +956,18 @@ pub(crate) async fn capture_commit(
         }
         let frozen = active.frozen.clone().ok_or_else(no_session)?;
         desktop::selection_valid(request.selection, &frozen.displays)?;
+        let editor_bounds = monitor_bounds.enclosing(request.selection)?;
         active.snapshot.selection = Some(request.selection);
         let selection = request.selection;
         active.committing = true;
-        (active.serial, frozen, selection, editor_monitor_id)
+        (
+            active.serial,
+            frozen,
+            selection,
+            editor_monitor_id,
+            monitor_bounds,
+            editor_bounds,
+        )
     };
     let image = async_runtime::spawn_blocking(move || {
         verify_display(&frozen.displays)?;
@@ -923,20 +984,43 @@ pub(crate) async fn capture_commit(
             return Err(error);
         }
     };
-    let manager = window.state::<CaptureManager>();
-    let mut registered = registry(&manager)?;
-    let active = check_serial(&mut registered, serial)?;
-    active.committing = false;
-    let image = store_image(app, image, &active.overlay_labels)?;
-    active.snapshot.state = Phase::Editing;
-    active.snapshot.editor_monitor_id = Some(editor_monitor_id);
-    active.snapshot.image = Some(image);
-    active.snapshot.revision += 1;
-    let snapshot = active.snapshot.clone();
-    let labels = active.overlay_labels.clone();
-    drop(registered);
-    publish(app, &snapshot, &labels);
-    Ok(snapshot)
+    let label = window.label().to_owned();
+    let result = with_main(app, move |app| {
+        let manager = app.state::<CaptureManager>();
+        let mut registered = registry(&manager)?;
+        let active = check_serial(&mut registered, serial)?;
+        let image = store_image(app, image, &active.overlay_labels).inspect_err(|_| {
+            active.committing = false;
+        })?;
+        if editor_bounds != monitor_bounds {
+            let displays = &active.frozen.as_ref().ok_or_else(no_session)?.displays;
+            verify_display(displays)?;
+            let editor = app.get_webview_window(&label).ok_or_else(no_session)?;
+            desktop::position_selection(&editor, editor_bounds)?;
+            desktop::present_overlay(&editor, true)?;
+        }
+        active.committing = false;
+        active.snapshot.state = Phase::Editing;
+        active.snapshot.editor_monitor_id = Some(editor_monitor_id);
+        active.snapshot.editor_bounds_px = Some(editor_bounds);
+        active.snapshot.image = Some(image);
+        active.snapshot.revision += 1;
+        let snapshot = active.snapshot.clone();
+        let labels = active.overlay_labels.clone();
+        drop(registered);
+        publish(app, &snapshot, &labels);
+        Ok(snapshot)
+    })
+    .await;
+    if let Err(error) = &result {
+        let _ = end_session(app, serial, |active| {
+            active
+                .committing
+                .then(|| End::Fail(error.clone()))
+                .ok_or_else(no_session)
+        });
+    }
+    result
 }
 
 #[derive(Deserialize)]

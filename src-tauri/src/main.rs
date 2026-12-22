@@ -129,6 +129,9 @@ fn main() {
             WindowEvent::Focused(false) if label == "main" => {
                 shortcuts::cancel_inactive_observer();
             }
+            WindowEvent::Focused(true) if label.starts_with("capture-") => {
+                capture::overlay_focused(app, &label);
+            }
             WindowEvent::CloseRequested { api, .. } if label == "main" => {
                 api.prevent_close();
                 mouse_macro::stop(app);

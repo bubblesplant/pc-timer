@@ -23,8 +23,10 @@ const capture: CaptureSnapshot = {
   purpose: 'screenshot',
   topologyEpoch: 1,
   monitors: [],
+  snapWindows: [],
   selection: { x: 24, y: 30, width: 420, height: 320 },
   editorMonitorId: 'monitor-0',
+  editorBoundsPx: null,
   image: { assetId: 'original', revision: 1, widthPx: 420, heightPx: 320 },
   error: null,
 }
