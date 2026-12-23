@@ -4,7 +4,7 @@ use crate::{auto_clicker, image_tools::collage};
 
 const TRAY_ID: &str = "pc-timer-tray";
 const TRAY_TITLE: &str = "泡泡桌面工具";
-const OPEN_SETTINGS: &str = "open-clock-settings";
+const OPEN_MAIN_WINDOW: &str = "open-main-window";
 const OPEN_COLLAGE: &str = "open-collage";
 const STOP_AUTO_CLICKER: &str = "stop-auto-clicker";
 const QUIT: &str = "quit-clock";
@@ -15,7 +15,7 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
         .cloned()
         .ok_or_else(|| tauri::Error::InvalidIcon(std::io::Error::other("找不到应用图标")))?;
     let menu = MenuBuilder::new(app)
-        .text(OPEN_SETTINGS, "打开设置")
+        .text(OPEN_MAIN_WINDOW, "打开界面")
         .text(OPEN_COLLAGE, "打开拼图工作台")
         .text(STOP_AUTO_CLICKER, "停止鼠标连点")
         .separator()
@@ -27,7 +27,7 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
         .tooltip(TRAY_TITLE)
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
-            OPEN_SETTINGS => {
+            OPEN_MAIN_WINDOW => {
                 let _ = app.emit_to("main", "taskbar-settings-requested", ());
             }
             OPEN_COLLAGE => {
