@@ -478,6 +478,37 @@ fn verify_display(expected: &[Display]) -> Result<(), CommandError> {
     }
 }
 
+fn raise_overlays_above_taskbar(app: &AppHandle, serial: u64) {
+    let (labels, editor_label) = {
+        let manager = app.state::<CaptureManager>();
+        let Ok(mut registered) = registry(&manager) else {
+            return;
+        };
+        let Ok(active) = check_serial(&mut registered, serial) else {
+            return;
+        };
+        if active.live.is_some()
+            || !matches!(active.snapshot.state, Phase::Selecting | Phase::Editing)
+        {
+            return;
+        }
+        let editor_label = active
+            .editor_index()
+            .and_then(|index| active.overlay_labels.get(index).cloned());
+        (active.overlay_labels.clone(), editor_label)
+    };
+    for label in &labels {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = desktop::raise_overlay(&window);
+        }
+    }
+    if let Some(label) = editor_label
+        && let Some(editor) = app.get_webview_window(&label)
+    {
+        let _ = desktop::raise_overlay(&editor);
+    }
+}
+
 fn start_watcher(app: &AppHandle, serial: u64, displays: Vec<Display>) -> Result<(), CommandError> {
     let app = app.clone();
     thread::Builder::new()
@@ -485,15 +516,25 @@ fn start_watcher(app: &AppHandle, serial: u64, displays: Vec<Display>) -> Result
         .spawn(move || {
             loop {
                 thread::sleep(MONITOR_INTERVAL);
-                let deadline = {
+                let state = {
                     let manager = app.state::<CaptureManager>();
                     registry(&manager).ok().and_then(|mut registered| {
-                        check_serial(&mut registered, serial)
-                            .ok()
-                            .map(|active| active.deadline)
+                        check_serial(&mut registered, serial).ok().map(|active| {
+                            let guard = active.live.is_none()
+                                && matches!(
+                                    active.snapshot.state,
+                                    Phase::Selecting | Phase::Editing
+                                );
+                            let labels = if guard {
+                                active.overlay_labels.clone()
+                            } else {
+                                Vec::new()
+                            };
+                            (active.deadline, labels)
+                        })
                     })
                 };
-                let Some(deadline) = deadline else {
+                let Some((deadline, guard_labels)) = state else {
                     return;
                 };
                 if Instant::now() >= deadline {
@@ -510,6 +551,18 @@ fn start_watcher(app: &AppHandle, serial: u64, displays: Vec<Display>) -> Result
                 } else if let Err(error) = verify_display(&displays) {
                     let _ = end_session(&app, serial, |_| Ok(End::Fail(error)));
                     return;
+                }
+                if !guard_labels.is_empty() {
+                    let windows: Vec<WebviewWindow> = guard_labels
+                        .iter()
+                        .filter_map(|label| app.get_webview_window(label))
+                        .collect();
+                    if desktop::any_overlay_below_taskbar(&windows) {
+                        let handle = app.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            raise_overlays_above_taskbar(&handle, serial);
+                        });
+                    }
                 }
             }
         })
@@ -539,6 +592,19 @@ fn build_overlay(app: &AppHandle, label: &str) -> Result<WebviewWindow, CommandE
 async fn prepare(app: &AppHandle, serial: u64) -> Result<(), CommandError> {
     let displays = desktop::displays()?;
     start_watcher(app, serial, displays.clone())?;
+    let mut dismissed = false;
+    for _ in 0..10 {
+        let hit = with_main(app, move |_| Ok(desktop::dismiss_shell_flyout())).await?;
+        if !hit {
+            break;
+        }
+        dismissed = true;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    if dismissed {
+        // Let the flyout finish its close animation so it is not frozen into the snapshot.
+        tokio::time::sleep(Duration::from_millis(320)).await;
+    }
     with_main(app, move |app| hide_own_windows(app, serial)).await?;
     let (frozen, snap_windows) = async_runtime::spawn_blocking(move || {
         let frames = desktop::freeze(&displays)?;

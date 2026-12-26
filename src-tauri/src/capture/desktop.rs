@@ -16,7 +16,7 @@ use image::{RgbaImage, imageops};
 use serde::{Deserialize, Serialize};
 use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, POINT, RECT},
+    Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT},
     Graphics::{
         Dwm::DwmFlush,
         Gdi::{
@@ -27,16 +27,23 @@ use windows_sys::Win32::{
             SelectObject,
         },
     },
+    System::Threading::{
+        AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    },
     UI::{
         HiDpi::{
             DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
             MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
         },
+        Input::KeyboardAndMouse::{KEYEVENTF_KEYUP, SetActiveWindow, VK_ESCAPE, keybd_event},
         WindowsAndMessaging::{
-            GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowRect, HWND_TOPMOST,
+            BringWindowToTop, FindWindowW, GW_HWNDPREV, GetClassNameW, GetClientRect, GetCursorPos,
+            GetForegroundWindow, GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST,
             IsIconic, IsWindowVisible, MONITORINFOF_PRIMARY, SW_HIDE, SW_SHOWNA, SWP_HIDEWINDOW,
             SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-            SetWindowDisplayAffinity, SetWindowPos, ShowWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+            SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow,
+            WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
         },
     },
 };
@@ -621,8 +628,144 @@ pub(super) fn raise_overlay(window: &WebviewWindow) -> Result<(), CommandError> 
     Ok(())
 }
 
+fn is_shell_host_executable(exe: &str) -> bool {
+    matches!(
+        exe.to_lowercase().as_str(),
+        "explorer.exe"
+            | "startmenuexperiencehost.exe"
+            | "searchhost.exe"
+            | "searchapp.exe"
+            | "shellexperiencehost.exe"
+            | "shellhost.exe"
+            | "textinputhost.exe"
+            | "inputapp.exe"
+            | "widgets.exe"
+    )
+}
+
+fn class_name(window: HWND) -> String {
+    let mut buffer = [0u16; 128];
+    let length = unsafe { GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32) };
+    String::from_utf16_lossy(&buffer[..length.max(0) as usize])
+}
+
+fn process_image_name(process_id: u32) -> String {
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id);
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buffer = [0u16; 512];
+        let mut length = buffer.len() as u32;
+        let read = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut length);
+        CloseHandle(handle);
+        if read == 0 {
+            return String::new();
+        }
+        let path = String::from_utf16_lossy(&buffer[..length as usize]);
+        path.rsplit(['\\', '/'])
+            .next()
+            .unwrap_or_default()
+            .to_lowercase()
+    }
+}
+
+fn is_shell_flyout(window: HWND) -> bool {
+    if window.is_null() || class_name(window) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let mut process_id = 0;
+    if unsafe { GetWindowThreadProcessId(window, &mut process_id) } == 0 {
+        return false;
+    }
+    is_shell_host_executable(&process_image_name(process_id))
+}
+
+/// Closes an open Windows shell flyout (Start, Search, Quick Settings, taskbar overflow) that
+/// keeps the taskbar in a higher Z-band above ordinary topmost windows. Returns true only when
+/// the foreground window was such a flyout and Esc was sent to dismiss it.
+pub(super) fn dismiss_shell_flyout() -> bool {
+    let foreground = unsafe { GetForegroundWindow() };
+    if !is_shell_flyout(foreground) || unsafe { GetForegroundWindow() } != foreground {
+        return false;
+    }
+    unsafe {
+        keybd_event(VK_ESCAPE as u8, 0, 0, 0);
+        keybd_event(VK_ESCAPE as u8, 0, KEYEVENTF_KEYUP, 0);
+    }
+    true
+}
+
+/// Activates the overlay without tao's `SendInput(Alt)` fallback, which leaks stray Alt key
+/// events into the foreground app and triggers menu mnemonics when `Alt+...` hotkeys are used.
+fn activate_overlay(handle: HWND) {
+    if unsafe { GetForegroundWindow() } == handle {
+        return;
+    }
+    unsafe {
+        if SetForegroundWindow(handle) != 0 && GetForegroundWindow() == handle {
+            return;
+        }
+        let foreground = GetForegroundWindow();
+        let current_thread = GetCurrentThreadId();
+        let foreground_thread = if foreground.is_null() {
+            0
+        } else {
+            let mut process_id = 0;
+            GetWindowThreadProcessId(foreground, &mut process_id)
+        };
+        let attached = foreground_thread != 0
+            && foreground_thread != current_thread
+            && AttachThreadInput(current_thread, foreground_thread, 1) != 0;
+        BringWindowToTop(handle);
+        SetForegroundWindow(handle);
+        SetActiveWindow(handle);
+        if attached {
+            AttachThreadInput(current_thread, foreground_thread, 0);
+        }
+    }
+}
+
+fn is_above(overlay: HWND, reference: HWND) -> bool {
+    let mut current = reference;
+    for _ in 0..1024 {
+        current = unsafe { GetWindow(current, GW_HWNDPREV) };
+        if current.is_null() {
+            return false;
+        }
+        if current == overlay {
+            return true;
+        }
+    }
+    false
+}
+
+pub(super) fn any_overlay_below_taskbar(windows: &[WebviewWindow]) -> bool {
+    let taskbars: Vec<HWND> = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"]
+        .into_iter()
+        .filter_map(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let handle = unsafe { FindWindowW(wide.as_ptr(), null()) };
+            (!handle.is_null() && unsafe { IsWindowVisible(handle) != 0 }).then_some(handle)
+        })
+        .collect();
+    if taskbars.is_empty() {
+        return false;
+    }
+    windows.iter().any(|window| {
+        window.hwnd().ok().is_some_and(|hwnd| {
+            let handle = hwnd.0;
+            let visible = unsafe { IsWindowVisible(handle) != 0 };
+            visible && taskbars.iter().any(|&taskbar| !is_above(handle, taskbar))
+        })
+    })
+}
+
 pub(super) fn present_overlay(window: &WebviewWindow, focus: bool) -> Result<(), CommandError> {
     let failed = || CommandError::io("无法显示截图选区窗口。");
+    if focus {
+        dismiss_shell_flyout();
+    }
     let handle = window.hwnd().map_err(|_| failed())?.0;
     if focus {
         window.show().map_err(|_| failed())?;
@@ -635,11 +778,12 @@ pub(super) fn present_overlay(window: &WebviewWindow, focus: bool) -> Result<(),
     let webview = window.as_ref();
     webview.show().map_err(|_| failed())?;
     if focus {
-        let _ = window.set_focus();
+        activate_overlay(handle);
         if unsafe { GetForegroundWindow() } == handle {
             let _ = webview.set_focus();
         }
     }
+    raise_overlay(window)?;
     invalidate_overlay(handle);
     Ok(())
 }
@@ -751,5 +895,31 @@ mod tests {
         let top_right = top_left + 6;
         assert_eq!(&bmp[top_right..top_right + 3], &[30, 0, 20]);
         assert_eq!(&bmp[top_right + 3..top_left + row_bytes], &[0, 0, 0]);
+    }
+
+    #[test]
+    fn only_windows_shell_hosts_are_treated_as_dismissible_flyout_owners() {
+        for name in [
+            "SearchHost.exe",
+            "explorer.exe",
+            "SHELLHOST.EXE",
+            "ShellExperienceHost.exe",
+        ] {
+            assert!(
+                is_shell_host_executable(name),
+                "{name} should be a shell host"
+            );
+        }
+        for name in [
+            "SystemSettings.exe",
+            "ApplicationFrameHost.exe",
+            "pc-timer.exe",
+            "chrome.exe",
+        ] {
+            assert!(
+                !is_shell_host_executable(name),
+                "{name} must not be dismissed"
+            );
+        }
     }
 }
